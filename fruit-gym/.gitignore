@@ -1,0 +1,12 @@
+__pycache__/
+.venv/
+*.egg-info/
+*.mp4
+devel/
+test/*videos*/
+MUJOCO_LOG.TXT
+student_rl/runs/
+student_rl/checkpoints/
+student_rl/videos/
+docs/student_rl_guide/node_modules/
+tmp/pdfs/

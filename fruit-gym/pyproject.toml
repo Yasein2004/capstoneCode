@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools >= 61.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fruit-gym"
+version = "0.2.0"
+description = "A Gymnasium environment for fruit picking tasks."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Your Name", email = "your.email@example.com"}]
+
+dependencies = [
+  "numpy",
+  "gymnasium >= 1.2.0",
+  "mujoco >= 3.3.4",
+  "pyyaml",
+  "scipy",
+  "imageio",
+  "pillow",
+  "packaging",
+]
+
+[project.optional-dependencies]
+sim = [
+  "pygame",
+]
+teleop = [
+  "opencv-python",
+  "pygame",
+]
+test = [
+  "pytest",
+  "tomli; python_version < '3.11'",
+]
+
+[project.scripts]
+fruit-gym-sim = "fruit_gym.sim:main"
+
+
+[project.urls]
+Home = "https://github.com/emlynw/fruit-gym"
+
+[tool.setuptools.packages.find]
+include = ["fruit_gym*", "student_rl*"]
+
+[tool.setuptools.package-data]
+fruit_gym = [
+  "configs/*.yaml",
+  "envs/xmls/*.xml",
+  "envs/xmls/assets/*.mtl",
+  "envs/xmls/assets/*.obj",
+  "envs/xmls/assets/*.stl",
+  "envs/xmls/assets/textures/*.png",
+  "envs/xmls/assets/textures/skyboxes/*.png",
+  "envs/xmls/table_textures/*.png",
+  "envs/xmls/textures/*.png",
+  "envs/xmls/textures/skyboxes/*.png",
+  "envs/xmls/textures_small/*.png",
+  "envs/xmls/textures_small/skyboxes/*.png",
+]

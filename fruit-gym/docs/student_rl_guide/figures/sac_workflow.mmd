@@ -1,0 +1,47 @@
+flowchart LR
+    subgraph COLLECT["1. Collect"]
+        direction TB
+        A["Reset one environment"] --> B{"global step <= 5,000?"}
+        B -- "yes" --> C["Uniform Box action"]
+        B -- "no" --> D["Tanh-squashed<br/>policy action"]
+        C --> E["env.step(action)"]
+        D --> E
+    end
+
+    subgraph REPLAY["2. Record"]
+        direction TB
+        F["Store current/next RGB uint8,<br/>state, action, reward,<br/>true-termination mask"] --> G{"terminated or<br/>truncated?"}
+        G -- "yes" --> H["Reset environment"]
+        G -- "no" --> I["Continue episode"]
+        H --> J{"learning started?"}
+        I --> J
+        J -- "no" --> B
+    end
+
+    subgraph CRITIC["3. Critic target"]
+        direction TB
+        K["Sample replay<br/>minibatch 256"] --> L["Target action and<br/>corrected log probability"]
+        L --> M["min(target Q1,Q2);<br/>bootstrap unless terminated"]
+        M --> N["Update independent<br/>Q1 and Q2"]
+    end
+
+    subgraph ACTOR["4. Actor and targets"]
+        direction TB
+        O["Update actor every<br/>2 steps by default"] --> P["Tune entropy<br/>temperature alpha"]
+        P --> Q["Polyak-update targets<br/>every step by default"]
+        Q --> R["Log metrics and<br/>checkpoint metadata"]
+        R --> B
+    end
+
+    E --> F
+    J -- "yes" --> K
+    N --> O
+
+    classDef collect fill:#e8f1ff,stroke:#2457a6,color:#10223d;
+    classDef replay fill:#eaf8ee,stroke:#2c7a45,color:#173d24;
+    classDef update fill:#fff4df,stroke:#a66300,color:#4a2d00;
+    classDef target fill:#f3eaff,stroke:#7446a1,color:#311b49;
+    class A,B,C,D,E collect;
+    class F,G,H,I,J,K replay;
+    class L,M,N,O,P update;
+    class Q,R target;

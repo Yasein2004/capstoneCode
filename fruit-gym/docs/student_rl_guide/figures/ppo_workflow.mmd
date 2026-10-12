@@ -1,0 +1,45 @@
+flowchart LR
+    subgraph COLLECT["1. On-policy collection"]
+        direction TB
+        A["Reset one environment"] --> B["Anneal learning rate"]
+        B --> C["Sample raw Gaussian;<br/>store action and log probability"]
+        C --> D["Bound a copy to [-1,1]<br/>for env.step"]
+        D --> E["Store RGB uint8, state,<br/>reward, value, two masks"]
+    end
+
+    subgraph BOUNDARY["2. Episode boundary"]
+        direction TB
+        F{"episode ended?"}
+        F -- "yes" --> G["Bootstrap truncation only;<br/>reset environment"]
+        F -- "no" --> H{"2,048 samples?"}
+        G --> H
+        H -- "no" --> C
+    end
+
+    subgraph ADV["3. Targets"]
+        direction TB
+        I["Compute masked GAE<br/>and returns"] --> J["Do not carry traces<br/>across resets"]
+    end
+
+    subgraph UPDATE["4. PPO update"]
+        direction TB
+        K["Shuffle into<br/>32 minibatches"] --> L["Up to 10 epochs:<br/>clipped policy/value losses"]
+        L --> M["Normalize advantages;<br/>entropy and gradient clipping"]
+        M --> N{"target KL or<br/>epochs complete?"}
+        N -- "continue" --> K
+        N -- "stop" --> O["Log diagnostics;<br/>atomic checkpoint"]
+        O --> B
+    end
+
+    E --> F
+    H -- "yes" --> I
+    J --> K
+
+    classDef collect fill:#e8f1ff,stroke:#2457a6,color:#10223d;
+    classDef boundary fill:#eaf8ee,stroke:#2c7a45,color:#173d24;
+    classDef update fill:#fff4df,stroke:#a66300,color:#4a2d00;
+    classDef output fill:#f3eaff,stroke:#7446a1,color:#311b49;
+    class A,B,C,D,E collect;
+    class F,G,H boundary;
+    class I,J,K,L,M,N update;
+    class O output;

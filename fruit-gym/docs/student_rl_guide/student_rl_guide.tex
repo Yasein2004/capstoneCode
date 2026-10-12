@@ -1,0 +1,1293 @@
+\documentclass[11pt,oneside]{book}
+
+\usepackage[margin=27mm,headheight=15pt]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,longtable,tabularx,array}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{fancyhdr}
+\usepackage{microtype}
+\usepackage{textcomp}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{codebg}{HTML}{F5F7FA}
+\definecolor{codeframe}{HTML}{B8C2CC}
+\definecolor{codekw}{HTML}{005A9C}
+\definecolor{codecomment}{HTML}{4F6F52}
+\definecolor{codestring}{HTML}{8A3B12}
+\definecolor{fruitred}{HTML}{A42126}
+\definecolor{fruitgreen}{HTML}{376A3E}
+
+\lstdefinestyle{python}{
+  language=Python,
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecomment},
+  stringstyle=\color{codestring},
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codeframe},
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=7pt,
+  breaklines=true,
+  breakatwhitespace=false,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  literate={_}{{\_}}1,
+  tabsize=4,
+  upquote=true
+}
+\lstdefinestyle{shell}{
+  language=bash,
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codeframe},
+  breaklines=true,
+  columns=fullflexible,
+  showstringspaces=false
+}
+\lstset{style=python}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\nouppercase{\leftmark}}
+\fancyhead[R]{Fruit Gym and CleanRL}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\newcommand{\code}[1]{\nolinkurl{#1}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\FruitGymCommit}{\texttt{\footnotesize 753725183a125907c004071774b896ff397cd8a1}}
+\newcommand{\CleanRLCommit}{\texttt{\footnotesize 1ed80620842b4cdeb1edc07e12825dff18091da9}}
+\newcommand{\sourcefile}[1]{\code{#1}}
+\newenvironment{implementationnote}{\begin{quote}\small\noindent\textbf{Implementation note.}}{\end{quote}}
+\newenvironment{cautionnote}{\begin{quote}\small\noindent\textbf{Caution.}}{\end{quote}}
+
+\title{Fruit Gym Simulation and CleanRL Implementation Guide\\[0.5em]
+\large A source-audited guide to multimodal PPO and SAC}
+\author{Fruit Gym student research guide}
+\date{Technical baseline: 12 August 2026}
+\hypersetup{
+  pdftitle={Fruit Gym Simulation and CleanRL Implementation Guide},
+  pdfauthor={Fruit Gym student research guide},
+  pdfsubject={Source-audited multi-fruit simulation and CleanRL-style PPO and SAC implementations}
+}
+
+\begin{document}
+
+\frontmatter
+\hypersetup{pageanchor=false}
+\maketitle
+\cleardoublepage
+\hypersetup{pageanchor=true}
+
+\chapter*{Purpose and technical basis}
+\addcontentsline{toc}{chapter}{Purpose and technical basis}
+This book explains the supported multi-fruit simulation and gives two complete
+CleanRL-style reference implementations for training policies from one wrist
+RGB image and robot proprioception. It is written for an advanced undergraduate
+who knows Python, linear algebra, elementary probability, and basic neural
+networks. It does not assume prior implementation experience with policy-gradient
+or actor-critic algorithms.
+
+The simulation description is pinned to the Fruit Gym source listed below and
+is interpreted alongside the published Fruit Gym study
+\cite{fruitgymPinned,williams2025fruitgym}. The algorithm designs are
+independently adapted, with attribution, from the CleanRL single-file
+methodology and pinned source \cite{huang2022cleanrl,cleanrlPinned}.
+\begin{center}
+\small
+\begin{tabular}{@{}ll@{}}
+Fruit Gym commit & \FruitGymCommit \\
+CleanRL reference commit & \CleanRLCommit
+\end{tabular}
+\end{center}
+The two reference scripts are teaching and research baselines. Passing their
+integration tests demonstrates that the data path and optimization steps
+execute; it does not demonstrate convergence or successful fruit picking.
+
+This work concerns simulation only. It contains no ROS interface, hardware
+control, real-robot deployment, or sim-to-real procedure.
+
+\section*{Verified software snapshot}
+\begin{table}[ht]
+\centering
+\caption{Runtime inspected while preparing this guide. The project has lower
+bound dependencies rather than a lock file, so future installations can differ.}
+\label{tab:versions}
+\begin{tabular}{ll}
+\toprule
+Component & Verified value \\
+\midrule
+Fruit Gym & \FruitGymCommit \\
+Python & 3.11.15 \\
+Gymnasium & 1.3.0 \\
+MuJoCo & 3.11.0 \\
+NumPy & 2.4.6 \\
+SciPy & 1.17.1 \\
+PyYAML & 6.0.3 \\
+ImageIO & 2.37.4 \\
+Pillow & 12.3.0 \\
+Packaging & 26.3 \\
+Pygame & 2.6.1 \\
+PyTorch & 2.12.1 \\
+TensorBoard & 2.20.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\tableofcontents
+\listoffigures
+\listoftables
+
+\chapter*{Notation}
+\addcontentsline{toc}{chapter}{Notation}
+\begin{longtable}{p{0.20\textwidth}p{0.70\textwidth}}
+\toprule
+Symbol & Meaning \\
+\midrule
+\endfirsthead
+\toprule
+Symbol & Meaning \\
+\midrule
+\endhead
+$s_t,o_t,a_t,r_t$ & latent state, observation, action, and scalar reward at transition $t$ \\
+$\pi_\theta$ & policy parameterized by $\theta$ \\
+$V_\phi,Q_\phi$ & state-value and action-value approximators \\
+$\gamma$ & algorithmic reward discount, separate from simulator reward weights \\
+$\lambda$ & generalized advantage estimation parameter \\
+$T_t,U_t$ & true termination and time-limit truncation indicators \\
+$\mathcal{D}$ & replay distribution or replay buffer \\
+$\alpha$ & SAC entropy-temperature coefficient \\
+$\tau$ & SAC Polyak averaging coefficient \\
+$\Delta t_c,\Delta t_p$ & control-transition and physics-step durations \\
+\bottomrule
+\end{longtable}
+
+\mainmatter
+
+\part{Scientific and Software Foundations}
+
+\chapter{The control problem}
+
+\section{MDPs and partial observability}
+A Markov decision process (MDP) is a tuple
+$(\mathcal{S},\mathcal{A},p,r,\gamma)$: state and action spaces, transition
+dynamics, a reward function, and a discount. A policy chooses actions from a
+conditional distribution $\pi_\theta(a_t\mid s_t)$. The discounted return is
+\begin{equation}
+G_t=\sum_{k=0}^{\infty}\gamma^k r_{t+k}.
+\label{eq:return}
+\end{equation}
+The state-value and action-value functions are
+\begin{align}
+V^\pi(s)&=\E_\pi[G_t\mid s_t=s],\\
+Q^\pi(s,a)&=\E_\pi[G_t\mid s_t=s,a_t=a].
+\end{align}
+
+Fruit Gym does not expose a complete simulator state to the student policy.
+The policy receives one wrist image and proprioception, but not fruit poses,
+remaining-fruit identities, contacts, or material labels. The correct model is
+therefore a partially observable MDP. A feed-forward policy approximates a
+belief using only the present observation. Recurrent policies or frame stacks
+are defensible extensions, but are intentionally absent from the two reference
+baselines so that algorithmic differences remain controlled.
+
+\section{Actor-critic learning}
+An actor-critic method represents a policy (the actor) and an estimator of
+future return (the critic). A one-step temporal-difference residual is
+\begin{equation}
+\delta_t=r_t+\gamma m_t V_\phi(o_{t+1})-V_\phi(o_t),
+\end{equation}
+where the bootstrap mask $m_t$ must reflect why an episode ended. PPO is
+on-policy: it updates from a finite rollout generated by the current policy.
+SAC is off-policy: it updates from a replay buffer containing transitions from
+older policies. Replay improves sample reuse but is expensive for images.
+
+\section{Termination is not truncation}
+Gymnasium returns two boundary signals \cite{gymnasiumEnv,gymnasiumTimeLimits}.
+\code{terminated} means the task reached an MDP terminal state. In this
+environment it means no ripe fruit remains active. \code{truncated} means an
+external wrapper stopped the episode, normally after the configured number of
+transitions. A time limit does not imply zero future value. Consequently:
+\begin{equation}
+m_t=1-T_t,
+\qquad
+c_t=1-(T_t\lor U_t),
+\label{eq:masks}
+\end{equation}
+where $m_t$ controls value bootstrapping and $c_t$ prevents rollout recurrences
+from crossing an episode reset. The PPO implementation uses both masks. SAC
+stores only $T_t$ as the replay terminal mask but resets on $T_t\lor U_t$.
+
+\chapter{PPO and SAC in context}
+
+\section{Proximal Policy Optimization}
+PPO constrains a policy update using the probability ratio
+\begin{equation}
+\rho_t(\theta)=\frac{\pi_\theta(a_t\mid o_t)}
+{\pi_{\theta_{\mathrm{old}}}(a_t\mid o_t)}.
+\end{equation}
+Its clipped surrogate objective is \cite{schulman2017ppo}
+\begin{equation}
+L^{\mathrm{clip}}(\theta)=
+\E_t\left[\min\left(\rho_t\hat A_t,
+\operatorname{clip}(\rho_t,1-\epsilon,1+\epsilon)\hat A_t\right)\right].
+\label{eq:ppo}
+\end{equation}
+Advantages are estimated with GAE \cite{schulman2015gae}:
+\begin{equation}
+\hat A_t=\delta_t+(\gamma\lambda)c_t\hat A_{t+1}.
+\label{eq:gae}
+\end{equation}
+PPO is a practical first pixel baseline here because a 2,048-image rollout at
+84 by 84 RGB occupies about 41.3 MiB when stored as \code{uint8}.
+
+\section{Soft Actor-Critic}
+SAC maximizes expected return and policy entropy \cite{haarnoja2018sac}.
+For two target critics, its target is
+\begin{equation}
+y_t=r_t+\gamma(1-T_t)
+\left[\min_{i\in\{1,2\}}Q_{\bar\phi_i}(o_{t+1},a_{t+1})
+-\alpha\log\pi_\theta(a_{t+1}\mid o_{t+1})\right].
+\label{eq:sac-target}
+\end{equation}
+The actor minimizes
+\begin{equation}
+J_\pi(\theta)=\E_{o\sim\mathcal D,a\sim\pi_\theta}
+\left[\alpha\log\pi_\theta(a\mid o)-
+\min_i Q_{\phi_i}(o,a)\right].
+\label{eq:sac-actor}
+\end{equation}
+The temperature is learned toward a target entropy as described by Haarnoja
+et al. \cite{haarnoja2018applications}. SAC can reuse transitions, but paired
+84 by 84 RGB frames dominate replay memory; Chapter~\ref{ch:sac} quantifies
+that cost.
+
+\part{The Fruit Gym Simulation}
+
+\chapter{Supported architecture}
+
+\section{Scope and registration}
+The supported research target is \code{PickMultiStrawbHardEnv-v1}, registered
+in \sourcefile{fruit_gym/__init__.py} with a 1,000-transition time limit.
+The other registered multi-fruit environments remain available for historical
+compatibility, but this guide does not claim that they have the lifecycle,
+timing, reward-credit, or rendering corrections described here.
+
+The student-facing factory creates the wrapper graph in
+Figure~\ref{fig:sim-architecture}. Student algorithms should use
+\code{student_rl.make_env}; direct \code{env.unwrapped} access would couple
+an algorithm to reset-local MuJoCo objects and private ledgers.
+From outermost to innermost, the runtime chain is
+\code{RecordEpisodeStatistics} $\rightarrow$ \code{_InitialSeed}
+$\rightarrow$ \code{RGBStateObservation} $\rightarrow$ \code{TimeLimit}
+$\rightarrow$ \code{OrderEnforcing} $\rightarrow$ \code{PassiveEnvChecker}
+$\rightarrow$ \code{PickMultiStrawbHardEnv}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.93\textwidth]{figures/generated/simulator_architecture.pdf}
+\caption{Supported student API, Gymnasium wrappers, and simulator subsystems.}
+\label{fig:sim-architecture}
+\end{figure}
+
+\begin{table}[ht]
+\centering
+\caption{Principal implementation units in the supported path.}
+\label{tab:classes}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.30\textwidth}>{\raggedright\arraybackslash}X}
+\toprule
+Unit & Responsibility \\
+\midrule
+\code{PickMultiStrawbHardEnv} & Model lifecycle, action processing, reset and transition orchestration, rendering \\
+\code{EnvConfig} / \code{make_env} & Stable student configuration and environment construction \\
+\code{RGBStateObservation} & One-camera image extraction and fixed-order state concatenation \\
+\code{_InitialSeed} & Applies the configured seed to the first unseeded reset \\
+\code{RewardConfig} / \code{compute_reward} & Reward scales, contact-derived terms, one-time grasp credit \\
+\code{FruitInstance} / \code{index_fruits_and_stems} & Episode-local fruit, calyx, and stem indexing \\
+\code{Randomiser} implementations & Procedural spawning and model/domain variation \\
+\code{opspace} and control helpers & Mocap target tracking and gripper actuation \\
+\code{get_obs} & Raw state, image, and optional privileged observation assembly \\
+\code{mujoco_utils} & Removal timers, visibility, and collision disabling \\
+\code{student_rl.evaluate} & Plug-in loading, strict action validation, episode evaluation \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Scene and model objects}
+The base \sourcefile{scene.xml} selects the \code{implicitfast} integrator and
+declares the sky, floor, table, ripe/unripe/calyx/leaf texture and material
+pools, fruit/calyx/leaf mesh pools, body \code{light0}, fixed camera
+\code{front}, invisible mocap body \code{target}, and the included Franka Panda
+robot. It does not enumerate the fruit cluster. Fruit-bearing vine XML
+fragments and leaf fragments are attached procedurally during reset using
+MuJoCo's model-editing and compilation interfaces
+\cite{mujocoModelEditing,mujocoSimulation}.
+
+The robot model names its seven revolute arm joints \code{joint1} through
+\code{joint7} and drives them with torque actuators \code{actuator1} through
+\code{actuator7}. Equality-coupled slide joints \code{finger_joint1} and
+\code{finger_joint2} form the gripper; position actuator
+\code{fingers_actuator} drives the first. Cameras \code{wrist1} and
+\code{wrist2} are mounted on the final link. Sites \code{pinch},
+\code{long_pinch}, \code{left_pinch}, and \code{right_pinch} define control,
+box, and contact geometry. The sensor set contains \code{panda/wrist_force},
+position and quaternion sensors for \code{pinch} and \code{long_pinch}, linear
+velocity sensors for those sites, and left/right pinch positions. The
+observation code derives its six-dimensional TCP velocity from a site Jacobian
+rather than reading the XML linear-velocity sensor. Named collision geoms
+\code{left_finger_inner} and \code{right_finger_inner} provide bilateral
+stem-contact tests; the remaining link, camera, hand, and finger collision
+meshes participate in MuJoCo contact dynamics.
+
+Each reset copies a base \code{MjSpec}, mutates it, compiles a fresh
+\code{MjModel}, and allocates a fresh \code{MjData}. Model arrays and integer
+IDs are specific to that compilation. A student must never cache geom, body,
+site, camera, or actuator IDs across resets.
+
+\section{Fruit indexing}
+\code{index_fruits_and_stems} scans names beginning with \code{fruit_},
+\code{calyx_}, and \code{stem}. For each fruit geom it walks parent bodies to
+find the nearest stem geom. Material names \code{r1}, \code{r2}, and
+\code{r3} classify ripe fruit; other fruit materials classify unripe fruit.
+The resulting \code{fruit_instances}, \code{stem_to_fruit},
+\code{red_blocks}, and \code{green_blocks} structures are episode-private.
+Their numeric keys are not stable public fruit identifiers.
+
+Each \code{FruitInstance} stores a list of fruit geom IDs, a list of calyx geom
+IDs, the nearest ancestor stem geom ID, the fruit body ID, a Boolean ripe flag,
+and the representative material name. \code{index_fruits_and_stems} initially
+uses string instance keys parsed from trailing numeric name components; the
+environment normalizes those keys and all maps to integers after each compile.
+
+\chapter{Reset and domain randomization}
+
+\section{Reset workflow}
+Figure~\ref{fig:reset} summarizes \code{reset_model}. The exact sequence is:
+\begin{enumerate}
+\item Gymnasium initializes \code{self.np_random} from the reset seed.
+\item The environment copies the base \code{MjSpec}.
+\item Deterministic mode creates an internal generator with seed 17;
+randomized mode uses Gymnasium's seeded generator.
+\item Spec-mutating randomizers attach fruit and leaves, replace meshes, and
+change scales.
+\item The environment compiles a new model and data object, reapplies the
+requested physics timestep and render dimensions, and rebuilds the renderer.
+\item It re-indexes robot handles, restores arm/gripper state and the mocap
+target, then applies compiled-model randomizers.
+\item After \code{mj_forward}, operational-space control settles the arm for
+$\lceil0.5/\Delta t_p\rceil$ physics steps.
+\item The TCP pose is checked. Invalid or insufficiently settled scenes retry.
+\item Fruit/stem indices and representative starting positions are cached.
+\item Every action-history, gripper, reward, credit, removal, and privileged
+observation field is reset.
+\item Action-scale jitter is applied only in randomized mode.
+\item The initial observation is rendered and returned.
+\end{enumerate}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.88\textwidth]{figures/generated/reset_pipeline.pdf}
+\caption{Reset, procedural construction, and RNG selection.}
+\label{fig:reset}
+\end{figure}
+
+The environment advances MuJoCo time during initialization and settling.
+Episode length is therefore the count of Gymnasium transitions, not
+\code{data.time} divided from zero. The fixed seed currently yields 20 indexed
+fruit instances (4 ripe and 16 unripe) on the verified dependency snapshot.
+Those counts are an observation, not an API guarantee.
+
+\section{Randomizer order and configuration}
+Every concrete randomizer implements
+\code{apply(spec, model, data, rng, ctx)} from the abstract \code{Randomiser}
+base. The class flags \code{affects_spec} and \code{needs_ctx} determine whether
+it runs before compilation and whether it needs the active MuJoCo rendering
+context. Table~\ref{tab:randomisers} lists every class constructed by the
+current factory.
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.40\textwidth}>{\raggedright\arraybackslash}p{0.16\textwidth}>{\raggedright\arraybackslash}p{0.34\textwidth}}
+\caption{Concrete randomizers used by the current YAML.}
+\label{tab:randomisers}\\
+\toprule
+Class & Phase & Effect \\
+\midrule
+\endfirsthead
+\toprule
+Class & Phase & Effect \\
+\midrule
+\endhead
+\code{SpawnerRandomiser} & spec & Attach sampled vine or leaf XML bodies and transfer unique assets. \\
+\code{MeshVariantRandomiser} & spec & Replace fruit, calyx, or leaf visual-mesh references. \\
+\code{ScaleRandomiser} & spec & Scale selected fruit/calyx or leaf meshes by instance. \\
+\code{SkyboxRandomiser} & model/context & Upload one sampled sky texture into the compiled rendering context. \\
+\code{LightingRandomiser} & model & Move \code{light0}; vary light and headlight colours. \\
+\code{PoseRandomiser} & model & Apply a shared vine-cluster transform plus per-body deviations. \\
+\code{AssignBerryMaterialsRandomiser} & model & Sample fruit, calyx, and leaf materials for matching geoms. \\
+\code{EnsureMinRipeBerries} & model & Reassign materials if fewer than two fruit instances are ripe. \\
+\code{VineColorRandomiser} & model & Apply per-instance green-biased colour jitter to vine/stem geoms. \\
+\code{RobotPoseRandomiser} & data & Perturb the initial mocap target pose. \\
+\code{CameraPoseRandomiser} & model & Perturb selected or all compiled camera poses. \\
+\code{TableRandomiser} & model & Perturb table pose/colour or make it invisible and non-colliding. \\
+\code{HardMode} & model/data & With probability 0.1, preserve ripe count but assign ripeness to greatest-world-X instances. \\
+\bottomrule
+\end{longtable}
+
+The factory produces randomizers in this order: skybox, lighting, fruit
+spawner, leaf spawner, fruit/calyx/leaf mesh variants, clustered vine pose,
+fruit/calyx scaling, leaf scaling, fruit material, minimum-ripe enforcement,
+calyx material, leaf material, vine colour, robot target pose, camera pose,
+table, and hard-mode reassignment. Execution separates spec-affecting objects
+from compiled-model/data objects while preserving relative order in each phase.
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.28\textwidth}>{\raggedright\arraybackslash}p{0.62\textwidth}}
+\caption{Effective YAML-driven construction and randomization values in \sourcefile{multi_strawb.yaml}.}
+\label{tab:dr}\\
+\toprule
+Subsystem & Current configured range or behavior \\
+\midrule
+\endfirsthead
+\toprule
+Subsystem & Current configured range or behavior \\
+\midrule
+\endhead
+Fruit-bearing fragments & 7--11 selections from stiff, fork, and double-fork XMLs \\
+Leaf fragments & 4--8 selections of \code{leaves.xml} \\
+Fruit/calyx/leaf meshes & Each matching instance samples from its respective five-mesh pool. \\
+Cluster translation & low $(-0.15,-0.16,-0.25)$ m, high $(0.10,0.16,0.10)$ m, with 0.06 m per-axis deviation \\
+Cluster/fruit rotation & cluster $[-0.1,0.1]$ rad and instance $[-0.08,0.08]$ rad \\
+Fruit/calyx scale & 0.5--1.4 \\
+Leaf scale & 0.2--0.45 \\
+Fruit materials & Uniform choice from ripe \code{r1}, \code{r2}, or \code{r3}; green \code{g1}, \code{g2}, or \code{g3}; and unripe \code{u1}, \code{u2}, or \code{u3}; then enforce at least two ripe instances. \\
+Calyx and leaf materials & Fixed \code{calyx}; leaf choice from \code{leaf_g1}, \code{leaf_g2}, \code{leaf_s1}, \code{leaf_s2}, or \code{leaf_s3}. \\
+Vine colour & Effective defaults: base RGBA $(0.18,0.30,0.12,1)$, RGB jitter $(0.1,0.1,0.1)$, green margin 0.02, per instance. \\
+Lighting & body position low $(-0.8,-0.5,-0.05)$ m, high $(1.2,0.5,0.2)$ m; diffuse RGB 0.05--0.30, ambient 0--0.20, specular 0--0.50; headlight channels additionally receive $[-0.1,0.1]$ jitter. \\
+Camera variation & translation $\pm0.005$ m; rotation $[-0.01,0.01]$ rad \\
+Robot target variation & translation low $(-0.04,-0.10,0)$ m, high $(0.04,0.10,0.10)$ m; rotation $[-0.5,0.5]$ rad \\
+Action scales & independent translation and rotation multipliers within $\pm30\%$ \\
+Table & translation low $(-0.05,-0.02,-0.05)$ m, high $(0.08,0.02,0.05)$ m; effective default RGB 0.3--0.9, alpha 1; absent with probability 0.5 \\
+Skybox & Uniform file choice from the packaged \sourcefile{textures/skyboxes} directory. \\
+Hard mode & probability 0.1; ripe assignment is moved toward greatest world-X fruit while preserving ripe count \\
+Observation noise & TCP position and rotation-vector standard deviation 0.005 when omitted from YAML \\
+\bottomrule
+\end{longtable}
+
+Changing randomizer order, adding a draw, or changing how many noisy
+observations are requested can shift all later random samples because one RNG
+stream is consumed sequentially. Deterministic mode still runs the complete
+procedural pipeline; it fixes its RNG to 17. In randomized mode, equal reset
+seeds reproduce equal pipelines under an unchanged software stack.
+
+The present YAML keys \code{objects_count.random_count},
+\code{lighting.intensity_range}, and \code{floor.enabled} are not consumed by
+the hard-environment randomizer factory. \code{objects_count.max_ripe} is
+passed to the spawner as a request for at least five fruit-bearing XML
+attachments (normally already satisfied by the 7--11 primary selections). It
+does not inspect materials and is not enforced as a maximum ripe count.
+
+\chapter{Actions, control, and observations}
+
+\section{Student action contract}
+The student factory fixes \code{ee_dof=4}. The action space is
+$[-1,1]^5$ with \code{float32} dtype and the order shown in
+Table~\ref{tab:action}.
+
+\begin{table}[ht]
+\centering
+\caption{Student action fields. Translation is expressed in the current
+end-effector frame.}
+\label{tab:action}
+\begin{tabular}{clll}
+\toprule
+Index & Name & Transformation & Meaning \\
+\midrule
+0 & $z$ & $\times0.0045$ m & local forward/back displacement \\
+1 & $y$ & $\times0.0045$ m & local lateral displacement \\
+2 & $x$ & $\times0.0045$ m & local vertical displacement \\
+3 & yaw & $\times0.065$ rad & incremental yaw \\
+4 & grasp & thresholded & open/close request \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The raw environment checks only shape and then clips to its Box. The student
+evaluator is stricter: it rejects wrong shapes, non-finite numbers, and values
+outside the bounds rather than silently clipping. Training scripts should
+produce finite bounded actions before calling \code{env.step}.
+
+The translation components are reordered to the local vector $[x,y,z]$, then
+rotated by the current TCP orientation into world coordinates. The target is
+clipped to world bounds
+\begin{equation}
+x\in[-0.05,0.50],\quad y\in[-0.30,0.30],\quad z\in[0.50,1.00]\ \mathrm{m}.
+\end{equation}
+Yaw is composed with the current orientation and clipped relative to the
+nominal tool orientation. Relative roll is bounded to
+$[-\pi/3,\pi/3]$ and relative pitch and yaw to
+$[-\pi/6,\pi/6]$. The general raw environment also supports three or six
+end-effector degrees of freedom, but the student contract is always five
+actions total.
+
+\section{Operational-space control and timing}
+The mocap pose is a task-space target. The operational-space controller uses
+site Jacobians, translational and rotational PD errors, a joint-home nullspace
+term, bias-force compensation, joint-limit guards, and torque-rate saturation
+to compute the seven arm actuator commands. Reset settling uses
+\sourcefile{controllers/opspace.py}; transitions use
+\sourcefile{controllers/opspace_2.py}. Their gains differ, so they are not the
+same controller configuration.
+
+Timing is validated at construction:
+\begin{equation}
+N=\frac{\Delta t_c}{\Delta t_p}\in\mathbb{N}^{+}.
+\end{equation}
+Defaults are $\Delta t_c=0.05$ s and $\Delta t_p=0.001$ s, hence 50 MuJoCo
+substeps per environment transition. During the first 20 percent of these
+substeps, the controller does not recompute torque; MuJoCo integrates with the
+existing control array. Later substeps recompute torque. Each transition still
+advances exactly 0.05 simulated seconds.
+
+\section{Gripper state machine}
+With the student factory's discrete gripper, a grasp command above $0.333$
+requests closure when open, while one below $-0.333$ requests opening when
+closed.
+After a state change, new commands are ignored for 0.6 simulated seconds and
+the previous request is retained. The four-element one-hot observation denotes
+open, closed, opening, or closing. A close request can be issued immediately
+after reset. The \code{gripper_pause} constructor value is stored but has no
+effect in this environment.
+
+\section{Observation contract}
+The raw observation builder produces nested state and camera dictionaries. The
+student observation adapter exposes exactly two top-level arrays:
+
+\begin{table}[ht]
+\centering
+\caption{Stable student observation.}
+\label{tab:obs}
+\begin{tabularx}{\textwidth}{llllX}
+\toprule
+Key & Shape & Dtype & Range & Semantics \\
+\midrule
+\code{image} & $(H,W,3)$ & \code{uint8} & 0--255 & raw HWC RGB from the selected camera \\
+\code{state} & $(18,)$ & \code{float32} & unbounded declaration & fixed-order proprioception \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[ht]
+\centering
+\caption{The 18-element proprioceptive vector.}
+\label{tab:state}
+\begin{tabular}{lll}
+\toprule
+Slice & Source & Meaning \\
+\midrule
+0:3 & \code{tcp_pose} & world position in metres \\
+3:7 & \code{tcp_pose} & quaternion in XYZW order \\
+7:10 & \code{tcp_vel} & world linear velocity in m/s \\
+10:13 & \code{tcp_vel} & world angular velocity in rad/s \\
+13 & \code{gripper_pos} & dimensionless finger position mapped to $[-1,1]$ \\
+14:18 & \code{gripper_vec} & dimensionless open/closed/opening/closing one-hot state \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The adapter concatenates in the literal key order \code{tcp_pose},
+\code{tcp_vel}, \code{gripper_pos}, \code{gripper_vec}. It never returns
+\code{priv_state}. Randomized mode adds Gaussian position noise and a small
+random rotation vector on every raw observation call. This means extra calls
+to observation-producing functions can consume RNG values and change later
+noise samples.
+
+\chapter{Transition, reward, and fruit lifecycle}
+
+\section{Transition workflow}
+Figure~\ref{fig:transition} shows the order in \code{step}. This order matters:
+timers existing before the transition are decremented after reward evaluation;
+a newly credited fruit with a zero delay is removed immediately; the returned
+observation is built after removal; and termination is asserted on the same
+transition that removes the last ripe fruit.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.94\textwidth]{figures/generated/transition_lifecycle.pdf}
+\caption{One transition and the credited-to-removed fruit lifecycle.}
+\label{fig:transition}
+\end{figure}
+
+The intrinsic return is
+\code{(observation, reward, terminated, False, info)}. The outer Gymnasium
+\code{TimeLimit} generates truncation. Algorithms must reset on either boundary.
+
+\section{Contact and grasp definition}
+A valid ripe grasp requires both inner-finger geoms to contact the same ripe
+stem, exactly one ripe stem in the bilateral intersection, no bilateral unripe
+stem grasp, less than 0.05 m displacement of the fruit's representative geom
+from its cached starting position, and no earlier credit for that fruit.
+
+Credit is episode-long and occurs once. The default removal delay is 20
+subsequent transitions, equal to 1.0 s at the default control interval. A delay
+of zero removes on the crediting transition. Removal sets fruit, calyx, and stem
+alpha to zero, disables their collision type and affinity, moves them to render
+group 3, and removes the identifier from \code{red_blocks}. It does not delete
+the MuJoCo body or change model dimensions.
+
+Thus the task models bilateral stem contact followed by logical disappearance.
+It does not model cutting, stem fracture, fruit transport, or force-based
+detachment.
+
+\section{Dense reward}
+The student factory selects dense, non-potential reward. Let $d$ be minimum
+TCP-to-ripe-stem distance; $a$ the absolute projection of the closest-stem
+vector onto the gripper Y axis; $D$ total displacement of active fruit; $u_t$
+the four motion coordinates; and $I(\cdot)$ an indicator. The returned weighted
+terms are:
+\begin{align}
+r_{\mathrm{grasp}} &= 8 I(\text{new valid ripe grasp}),\\
+r_{\mathrm{red}} &= -4\tanh(20d),\\
+r_{\mathrm{align}} &= -\tanh(60a),\\
+r_{\mathrm{box}} &= \begin{cases}0,&\text{exactly one ripe and no unripe stem in box},\\-1,&\text{otherwise},\end{cases}\\
+r_{\mathrm{green}} &= -I(\text{an unripe stem is in the box}),\\
+r_{\mathrm{col}} &= -I(\text{detected finger--fruit collision}),\\
+r_{\mathrm{dist}} &= -\tanh(5D),\\
+r_{\mathrm{close}} &= 2I(\text{marked closing and }d<0.03),\\
+r_{\mathrm{bad}} &= -2I(\text{bilateral unripe-stem grasp}),\\
+r_{\mathrm{energy}} &= -\lVert u_t\rVert_2,\\
+r_{\mathrm{smooth}} &= -\lVert u_t-u_{t-1}\rVert_2.
+\end{align}
+Alive and gripper-motion terms presently have zero weight. The sum is clipped
+to $[-10^4,10^4]$. Values recorded in \code{info} are already scaled. The
+environment's optional potential-shaping discount and an RL algorithm's
+$\gamma$ are distinct parameters.
+
+\begin{table}[ht]
+\centering
+\caption{Fields of \code{RewardConfig}.}
+\label{tab:reward-config}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.34\textwidth}>{\raggedright\arraybackslash}p{0.16\textwidth}>{\raggedright\arraybackslash}X}
+\toprule
+Field & Dataclass default & Effect \\
+\midrule
+\code{reward_type} & \code{dense} & Dense sum, or sparse grasp impulse when set to \code{sparse}. \\
+\code{disappear_delay_steps} & 16 & Subsequent-transition removal timer; Hard-v1 overrides this with 20. \\
+\code{use_potential_rewards} & false & Use potential differences for red distance, alignment, and in-box terms. \\
+\code{shaping_gamma} & 0.99 & Discount used only in those potential differences. \\
+\code{reward_scales} & \code{None} & Optional mapping of named scale overrides. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Potential mode replaces the direct red,
+alignment, and in-box terms with discounted potential differences and raises
+the configured red/alignment scales to 100; the student factory does not enable
+that mode. Sparse mode is also outside the student factory: the raw environment
+then returns 1 only on a positive grasp-credit transition and exposes the dense
+sum in \code{info["dense_reward"]}.
+
+\section{Rendering and closure}
+One \code{MujocoRenderer} owns the current model/data rendering context. Camera
+ID is switched before each observation image. Reset closes the old renderer and
+constructs a new one after recompilation. \code{close()} is idempotent.
+Observation images are RGB even if the raw environment render mode is depth.
+\code{env.render()} returns the first configured camera: RGB is HWC
+\code{uint8}; depth is HW \code{float32}. The student factory fixes one RGB
+camera.
+
+\chapter{Public configuration and caveats}
+
+\section{Student factory}
+\begin{table}[ht]
+\centering
+\caption{Public \code{EnvConfig} fields.}
+\label{tab:envconfig}
+\begin{tabular}{llll}
+\toprule
+Field & Type & Default & Constraint \\
+\midrule
+\code{seed} & integer & 17 & non-negative \\
+\code{episode_limit} & integer & 1000 & positive \\
+\code{camera} & string & \code{wrist1} & non-empty, valid MuJoCo camera \\
+\code{resolution} & integer & 84 & positive, square image \\
+\code{randomize_domain} & Boolean & false & exact Boolean \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\code{make_env} fixes dense reward, one image camera, \code{ee_dof=4}, no
+privileged observation, discrete gripper, no gripper pause, and
+\code{rgb_array}. The first reset without an explicit seed uses
+\code{EnvConfig.seed}; an explicit \code{reset(seed=...)} takes precedence.
+The evaluator resets episode $i$ with \code{base_seed + i} and emits JSON with
+return, length, success, and ripe/unripe pickup counts.
+
+\section{Evaluator and plug-in boundary}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.25\textwidth}>{\raggedright\arraybackslash}p{0.20\textwidth}>{\raggedright\arraybackslash}p{0.45\textwidth}}
+\caption{Arguments accepted by \code{python -m student_rl.evaluate}.}
+\label{tab:evaluator-cli}\\
+\toprule
+Argument & Default & Meaning \\
+\midrule
+\endfirsthead
+\toprule
+Argument & Default & Meaning \\
+\midrule
+\endhead
+\code{--agent} & \code{student_rl.algorithms.random_agent} & Import path containing \code{create_agent}. \\
+\code{--checkpoint} & none & Optional path converted to a string and passed to the agent factory. \\
+\code{--episodes} & 1 & Positive count of complete evaluation episodes. \\
+\code{--seed} & 17 & Non-negative base seed; episode $i$ uses seed $s+i$. \\
+\code{--camera} & \code{wrist1} & Camera passed to \code{EnvConfig}. \\
+\code{--resolution} & 84 & Positive square image dimension in pixels. \\
+\code{--episode-limit} & 1000 & Positive \code{TimeLimit} transition count. \\
+\code{--randomize-domain} & false & Enable caller-seeded procedural variation and observation/action jitter. \\
+\code{--deterministic} / \code{--stochastic} & deterministic & Boolean request passed to \code{agent.act}; the plug-in defines its inference rule. \\
+\bottomrule
+\end{longtable}
+
+\code{load_agent} imports the requested module, requires a callable
+\code{create_agent(observation_space, action_space, seed, checkpoint=None)}, and
+checks that the returned object supplies callable \code{reset} and \code{act}
+methods. The evaluator calls \code{agent.reset()} after each environment reset.
+\code{validate_action} converts the result to \code{float32} only after rejecting
+an incorrect shape, NaN or infinity, and any value outside the Box. The episode
+loop resets on termination or truncation, reads success and fruit counters only
+for reporting, and closes the environment in a \code{finally} block. Learning,
+replay, updates, framework conversion, and serialization remain the student's
+responsibility.
+
+\section{Raw environment parameters}
+The raw class additionally exposes image enablement, 3/4/6 end-effector degrees
+of freedom, control and physics intervals, rectangular render dimensions,
+position/rotation scales, multiple cameras, dense/sparse reward selection,
+reward-scale overrides, potential shaping, removal delay, gripper modes, render
+mode, YAML path, and privileged observation. These are not part of the stable
+student interface. Experiments that bypass the factory must record all values.
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.28\textwidth}>{\raggedright\arraybackslash}p{0.20\textwidth}>{\raggedright\arraybackslash}p{0.42\textwidth}}
+\caption{Raw \code{PickMultiStrawbHardEnv} constructor reference.}
+\label{tab:raw-config}\\
+\toprule
+Argument & Default & Units, constraint, or effect \\
+\midrule
+\endfirsthead
+\toprule
+Argument & Default & Units, constraint, or effect \\
+\midrule
+\endhead
+\code{image_obs} & true & Add configured RGB cameras to raw observations. \\
+\code{randomize_domain} & false & Fixed internal seed 17 when false; Gymnasium RNG when true. \\
+\code{ee_dof} & 6 & Must be 3, 4, or 6; action adds one gripper coordinate. \\
+\code{control_dt} & 0.05 s & Positive finite transition duration. \\
+\code{physics_dt} & 0.001 s & Positive finite timestep; must divide \code{control_dt} integrally. \\
+\code{width}, \code{height} & 480, 480 px & Offscreen dimensions and raw image-space shape. \\
+\code{pos_scale} & 0.0045 m & Translation per unit action before domain jitter. \\
+\code{rot_scale} & 0.065 rad & Euler increment per unit action before domain jitter. \\
+\code{cameras} & \code{None} & \code{None} selects \code{wrist1,wrist2}; an explicit list must be non-empty and resolve after compilation. \\
+\code{reward_type} & \code{dense} & \code{sparse} selects grasp impulses; all other values follow the dense path. \\
+\code{reward_scales} & \code{None} & Mapping that overrides named \code{RewardConfig} scales. \\
+\code{use_potential_rewards} & false & Replace selected direct shaping terms with potential differences. \\
+\code{shaping_gamma} & 0.99 & Dimensionless potential-shaping discount. \\
+\code{disappear_delay_steps} & 20 & Non-negative integer subsequent transitions before removal. \\
+\code{gripper_pause} & false & Stored but not used in Hard-v1 stepping. \\
+\code{discrete_gripper} & true & Thresholded state machine when true; incremental target otherwise. \\
+\code{render_mode} & \code{rgb_array} & Metadata supports \code{human}, \code{rgb_array}, and \code{depth_array}. \\
+\code{config_path} & \code{None} & Uses packaged \sourcefile{configs/multi_strawb.yaml}; otherwise a YAML path. \\
+\code{include_privileged_obs} & false & Add the raw ten-field critic-only dictionary when true. \\
+additional keyword arguments & none & Forwarded to Gymnasium's \code{MujocoEnv}. \\
+\bottomrule
+\end{longtable}
+
+\section{Operating-system environment variables}
+Neither \code{fruit_gym} nor \code{student_rl} reads a project-specific
+operating-system environment variable. Configuration enters through Python
+arguments, \code{EnvConfig}, command-line flags, and YAML. \code{MUJOCO_GL},
+when used to select an OpenGL backend, belongs to MuJoCo and is not a Fruit Gym
+configuration field. The documentation build accepts
+\code{PUPPETEER_EXECUTABLE_PATH} only for Mermaid rendering; it does not affect
+simulation.
+
+\section{Known limits}
+\begin{itemize}
+\item RGB plus proprioception is partially observed: fruit poses, counts, and
+contacts are hidden from the actor.
+\item IDs, model arrays, and cached handles can change after every reset.
+\item The action space is mathematically continuous, but the gripper coordinate
+drives thresholded dynamics with a command lockout.
+\item The raw step clips infinities but does not explicitly reject NaNs; the
+student evaluator rejects non-finite output. The reference trainers also check
+bounded finite environment actions.
+\item Ripe pickup count increments at credit time, while visible removal may
+occur later.
+\item \code{green_stems_in_box_count} is effectively Boolean because contact
+inspection stops after the first unripe stem in the box.
+\item \code{r_attempt_close} can persist while the state remains marked
+closing; it is not necessarily a one-transition impulse.
+\item \code{RewardConfig} alone defaults to a 16-step delay, but Hard-v1 passes
+20 explicitly. Hard-v1's effective default is 20.
+\item The non-finite reset-pose branch retries before evaluating the nominal
+100-attempt guard, so that guard does not cover every failure path.
+\item Hard-v1's \code{EzPickle} record does not retain the complete constructor
+configuration. Do not serialize configured environment instances; reconstruct
+them from a recorded \code{EnvConfig} and explicit raw-environment arguments.
+\item Dependencies are not locked. Report the exact installed versions and
+commit for every experiment.
+\end{itemize}
+
+\part{Adapting CleanRL to Fruit Gym}
+
+\chapter{Compatibility and experiment boundary}
+
+\section{CleanRL is a source methodology here}
+CleanRL is designed around complete single-file implementations rather than a
+modular imported algorithm library \cite{huang2022cleanrl,cleanrlOverview}.
+At the pinned source, \sourcefile{pyproject.toml} declares Python
+$\geq3.8,<3.11$, Gymnasium $\geq0.28.1$, and an optional MuJoCo dependency
+capped at 2.3.3; its lock file resolves Gymnasium 0.28.1 and MuJoCo 2.3.3.
+Python and MuJoCo therefore conflict directly with Table~\ref{tab:versions},
+while the locked Gymnasium stack is materially older than the verified 1.3.0
+API. Installing the whole package would also add unrelated experiment and
+service dependencies. Do not run \code{pip install cleanrl} in the Fruit Gym
+environment. The appendices are attributed adaptations of pinned CleanRL PPO,
+Atari CNN, and SAC sources, not official CleanRL variants.
+
+Install only the framework used by the documentation listings:
+\begin{lstlisting}[style=shell]
+uv pip install --python .venv/bin/python \
+  "torch==2.12.1" \
+  "tensorboard==2.20.0"
+\end{lstlisting}
+These dependencies remain student-local and are not added to Fruit Gym's core
+package metadata. The scripts use standard \code{argparse}, their own replay or
+rollout storage, and the public \code{student_rl} API. They do not use
+Stable-Baselines3, CleanRL utilities, W\&B, Hugging Face, OpenCV, or ROS.
+
+\section{Stable tensor boundary}
+At startup, both scripts verify a dictionary observation containing exactly
+\code{image} and \code{state}, a three-channel HWC \code{uint8} image, a
+\code{float32} state of shape 18, and a \code{float32} action Box of shape 5.
+No information from \code{info} or \code{priv_state} enters the network.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/generated/multimodal_encoder.pdf}
+\caption{Shared input processing and the policy/critic boundary.}
+\label{fig:encoder}
+\end{figure}
+
+Images are copied to tensors, reordered HWC to BCHW, converted to
+\code{float32}, and divided by 255. The image encoder is
+\begin{equation}
+\operatorname{Conv}(3,32,8,4)\rightarrow
+\operatorname{Conv}(32,64,4,2)\rightarrow
+\operatorname{Conv}(64,64,3,1)\rightarrow
+\operatorname{Linear}(n,256),
+\end{equation}
+with ReLU after each layer. The flatten dimension $n$ is inferred using the
+configured image shape. State passes through LayerNorm, Linear$(18,64)$, and
+Tanh. Concatenated image and state features pass through
+Linear$(320,256)$ and Tanh. No running observation or reward normalization is
+used; raw episode return remains directly interpretable.
+
+\section{The gripper approximation}
+Both reference actors use five continuous coordinates, following CleanRL's
+continuous-control pattern. In the simulator, however, the fifth coordinate is
+operationally discrete outside a dead band. Its transition and Q landscapes
+need not be smooth. This is a documented approximation. A
+research extension can use one Gaussian head for four motion coordinates and
+one Bernoulli head for the gripper, then sum the two log probabilities and
+entropies. That changes the policy class and should be evaluated as a separate
+ablation rather than silently substituted into the baseline.
+
+\section{Reproducibility and devices}
+The reference mode is CPU. Each script seeds Python, NumPy, PyTorch, the
+environment, and the action space, and records source commits plus dependency
+versions. Apple MPS can be selected only when PyTorch reports it available
+\cite{pytorchMPS}. Identical seeds do not imply bitwise identity across devices,
+dependency versions, or GPU kernels. A defensible result records all versions,
+uses predeclared seeds, and reports distributions rather than one fortunate run.
+
+Training calls \code{reset(seed=s)} once and then \code{reset()} after episode
+boundaries. This advances one reproducible domain-randomization stream. The
+evaluation CLI deliberately uses $s+i$ per episode so evaluation scenes are
+independently indexed.
+
+\chapter{PPO implementation}
+\label{ch:ppo}
+
+\section{Data flow}
+Figure~\ref{fig:ppo} separates collection from optimization. Actor and critic
+own separate encoders so their learned features are not shared; one joint Adam
+optimizer updates both branches. The actor has a five-value mean head and a
+learned, state-independent, five-component log-standard-deviation vector. The
+critic produces one scalar.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.90\textwidth]{figures/generated/ppo_workflow.pdf}
+\caption{One PPO iteration: on-policy rollout, masked GAE, and minibatch updates.}
+\label{fig:ppo}
+\end{figure}
+
+\begin{table}[ht]
+\centering
+\caption{PPO reference defaults.}
+\label{tab:ppo-defaults}
+\begin{tabular}{ll@{\qquad}ll}
+\toprule
+Parameter & Default & Parameter & Default \\
+\midrule
+Total steps & 1,000,000 & Rollout & 2,048 \\
+Learning rate & $3\times10^{-4}$ & Minibatches & 32 \\
+Epochs & 10 & $\gamma$ & 0.99 \\
+GAE $\lambda$ & 0.95 & Clip $\epsilon$ & 0.2 \\
+Value coefficient & 0.5 & Entropy coefficient & 0 \\
+Max gradient norm & 0.5 & LR annealing & enabled \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+With the default full rollout, $T=2048$ and 32 equal minibatches give
+$B=64$. Storage is allocated per rollout as shown in
+Table~\ref{tab:ppo-tensors}; a final partial rollout uses its actual $T$.
+
+\begin{table}[ht]
+\centering
+\caption{PPO rollout tensors before minibatch indexing.}
+\label{tab:ppo-tensors}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.22\textwidth}>{\raggedright\arraybackslash}p{0.15\textwidth}>{\raggedright\arraybackslash}X}
+\toprule
+Quantity & Shape & Dtype & Storage meaning \\
+\midrule
+image & $(T,H,W,3)$ & \code{uint8} & raw HWC observation on CPU \\
+state & $(T,18)$ & \code{float32} & fixed proprioceptive vector \\
+raw action & $(T,5)$ & \code{float32} & unclipped Gaussian sample used in log probability \\
+log probability, reward, value & $(T)$ each & \code{float32} & scalar rollout fields \\
+next bootstrap value & $(T)$ & \code{float32} & critic value before any episode reset \\
+terminated, episode-end masks & $(T)$ each & \code{float32} & $T_t$ and $T_t\lor U_t$ \\
+advantage, return & $(T)$ each & \code{float32} & outputs of backward GAE recursion \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Rollout images remain CPU \code{uint8}; state, raw action, log probability,
+value, reward, and boundary masks use CPU \code{float32}. The Normal policy may
+sample outside $[-1,1]$. The script stores the raw sample and its exact log
+probability for the PPO ratio, but sends a clipped copy to the environment.
+This preserves an internally consistent ratio for sampled latent actions but
+the environment sees a many-to-one clipped transformation. A tanh-squashed
+Gaussian with its Jacobian correction is a more exact bounded alternative and
+would constitute another controlled policy-class change.
+
+\section{Boundary-correct GAE}
+Immediately after each step, the critic evaluates the actual next observation
+before any reset. Equation~\ref{eq:masks} is then applied:
+\begin{equation}
+\delta_t=r_t+\gamma(1-T_t)V(o_{t+1})-V(o_t),\qquad
+\hat A_t=\delta_t+\gamma\lambda[1-(T_t\lor U_t)]\hat A_{t+1}.
+\end{equation}
+Thus a time-limit transition bootstraps value but its trace cannot leak into
+the next episode. A true task success does not bootstrap.
+
+\section{Update and diagnostics}
+The update normalizes advantages, optimizes the clipped surrogate, uses the
+maximum of clipped and unclipped squared value error, includes entropy with its
+configured coefficient, clips the joint gradient norm, and can stop epochs
+when approximate KL exceeds a requested target. It reports approximate KL,
+clip fraction, explained variance, actor and value losses, entropy, learning
+rate, steps per second, and raw episode metrics. These are optimization
+diagnostics, not evidence of task success.
+
+The convolutional and hidden linear layers use orthogonal initialization with
+gain $\sqrt{2}$. The Gaussian mean head uses gain 0.01, the value head gain 1,
+and the learned log-standard-deviation vector starts at zero. For a minibatch,
+the code minimizes
+\begin{equation}
+L_{\mathrm{PPO}}=L_{\mathrm{policy}}+c_V L_V-c_H\mathcal{H},
+\end{equation}
+where $L_{\mathrm{policy}}$ is the negative clipped surrogate from
+Equation~\ref{eq:ppo}, and
+\begin{equation}
+L_V=\frac{1}{2}\E\left[
+\max\left((V-R)^2,
+(V_{\mathrm{old}}+\operatorname{clip}(V-V_{\mathrm{old}},-\epsilon,\epsilon)-R)^2
+\right)\right].
+\end{equation}
+The default coefficients are $c_V=0.5$ and $c_H=0$; entropy is still measured
+when its optimization coefficient is zero.
+
+\section{Checkpoint and evaluator}
+Atomic save writes to a temporary sibling and replaces the destination only
+after serialization succeeds. The checkpoint records model/optimizer states,
+global step and update, arguments, environment configuration, source commits,
+package versions, and RNG state. \code{create_agent} validates the current
+spaces, checkpoint format and algorithm, stored image shape, and model-state
+compatibility. It reconstructs the complete PPO model; evaluation uses only the
+actor branch. The returned plug-in has no recurrent episode state.
+Deterministic inference uses the bounded mean; stochastic inference uses a
+bounded sample. Both return finite \code{float32} shape $(5,)$.
+
+The exact executable source appears in Appendix~\ref{app:ppo}. Copy it into
+\sourcefile{student_rl/algorithms/cleanrl_ppo_fruit.py} before using module
+commands.
+
+\chapter{SAC implementation}
+\label{ch:sac}
+
+\section{Data flow and networks}
+SAC uses an actor encoder, two independent Q encoders, and deep-copied target Q
+networks. The actor produces mean and log standard deviation; log standard
+deviation is bounded to $[-5,2]$. A reparameterized Normal sample is passed
+through tanh, and the log probability includes the change-of-variables
+correction.
+Writing $u=\mu_\theta(o)+\sigma_\theta(o)\odot\varepsilon$,
+$\varepsilon\sim\mathcal N(0,I)$, and $a=\tanh u$ for this symmetric Box,
+the implementation evaluates
+\begin{equation}
+\log\pi_\theta(a\mid o)=\sum_j\left[
+\log\mathcal N(u_j;\mu_j,\sigma_j)-
+\log(1-\tanh^2 u_j+10^{-6})\right].
+\end{equation}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/generated/sac_workflow.pdf}
+\caption{SAC collection, replay sampling, actor/critic optimization, and target updates.}
+\label{fig:sac}
+\end{figure}
+
+Each Q-network concatenates 256 observation features with five action values,
+then applies two 256-unit hidden layers and a scalar head. Q networks do not
+share encoders, so one critic's gradient cannot flow through another critic's
+feature extractor.
+
+\begin{table}[ht]
+\centering
+\caption{SAC reference defaults.}
+\label{tab:sac-defaults}
+\begin{tabular}{ll@{\qquad}ll}
+\toprule
+Parameter & Default & Parameter & Default \\
+\midrule
+Total steps & 1,000,000 & Replay capacity & 20,000 \\
+Batch size & 256 & Learning starts & 5,000 \\
+$\gamma$ & 0.99 & $\tau$ & 0.005 \\
+Actor LR & $3\times10^{-4}$ & Q LR & $10^{-3}$ \\
+Policy frequency & 2 & Target frequency & 1 \\
+Entropy tuning & enabled & Target entropy & $-5$ \\
+Temperature LR & $10^{-3}$ & Updates/transition & 1 after warm-up \\
+Checkpoint interval & 50,000 & Reference device & CPU \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Replay storage and memory}
+The self-contained replay buffer stores observation and next-observation images
+as \code{uint8}; states, actions, rewards, and terminal masks are floating
+point. The training configuration validates capacity against batch size. After
+constructing the replay buffer, the script reports its paired-image storage.
+Paired RGB frames alone require approximately
+0.79 GiB at 20,000 transitions, 3.94 GiB at 100,000, and 39.4 GiB at one
+million. These are rounded binary-gibibyte estimates; allocator overhead and
+other arrays increase process memory further.
+
+\begin{table}[ht]
+\centering
+\caption{SAC replay arrays and sampled tensors. $C$ is capacity and $B$ is batch size.}
+\label{tab:sac-tensors}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.28\textwidth}>{\raggedright\arraybackslash}p{0.24\textwidth}>{\raggedright\arraybackslash}p{0.15\textwidth}>{\raggedright\arraybackslash}X}
+\toprule
+Quantity & Stored shape & Dtype & Sample presented to network \\
+\midrule
+image, next image & $(C,H,W,3)$ each & \code{uint8} & $(B,3,H,W)$ on device \\
+state, next state & $(C,18)$ each & \code{float32} & $(B,18)$ \\
+action & $(C,5)$ & \code{float32} & $(B,5)$ \\
+reward & $(C,1)$ & \code{float32} & $(B,1)$ \\
+true-termination mask & $(C,1)$ & \code{float32} & $(B,1)$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Random actions are collected until \code{learning_starts}. Afterwards, each
+environment transition triggers one critic update. The actor and temperature
+update at the policy frequency; target networks receive Polyak updates at the
+target frequency. Replay stores $T_t$, not $T_t\lor U_t$, so a time-limit final
+observation remains bootstrap-eligible under Equation~\ref{eq:sac-target}.
+
+\section{Optimization and target updates}
+For a replay minibatch, both critics minimize the summed mean-squared Bellman
+errors
+\begin{equation}
+L_Q=\E[(Q_{\phi_1}-y)^2]+\E[(Q_{\phi_2}-y)^2],
+\end{equation}
+with $y$ from Equation~\ref{eq:sac-target}. At the default policy frequency,
+the actor minimizes Equation~\ref{eq:sac-actor}. Automatic temperature tuning
+parameterizes $\alpha=\exp(\log\alpha)$ and minimizes the listing's objective
+\begin{equation}
+L_\alpha=-\E\left[\alpha\,
+(\log\pi_\theta(a\mid o)+\mathcal H_{\mathrm{target}})\right],
+\qquad \mathcal H_{\mathrm{target}}=-5,
+\end{equation}
+where the parenthesized quantity is detached from the actor graph. Every target
+update applies
+\begin{equation}
+\bar\phi\leftarrow(1-\tau)\bar\phi+\tau\phi,
+\qquad \tau=0.005.
+\end{equation}
+TensorBoard records raw return, length, success, ripe/unripe pickup counters,
+Q loss, actor loss, temperature loss and value, and steps per second. As in
+PPO, these diagnostics establish neither convergence nor harvesting success.
+
+\section{Checkpoint limits}
+The checkpoint records actor, critics, targets, optimizers, entropy state,
+configuration, step, provenance, and RNG state. It intentionally does not
+serialize the replay buffer. The supplied loader restores only the actor for
+evaluation. Saved optimizer and network states permit inspection or a future
+partial-resume implementation, but the listing implements no training-resume
+path. Exact SAC resumption is therefore unsupported.
+
+The exact executable source appears in Appendix~\ref{app:sac}. Copy it into
+\sourcefile{student_rl/algorithms/cleanrl_sac_fruit.py} before use.
+
+\part{Evaluation and Experimental Practice}
+
+\chapter{Running, evaluating, and reporting}
+
+\section{Smoke tests before training}
+Run deterministic low-cost tests before a long experiment:
+\begin{enumerate}
+\item Verify simulator tests in the project environment.
+\item Run each script's short CPU configuration and confirm finite losses and
+checkpoint creation.
+\item Load that checkpoint through \code{student_rl.evaluate} for deterministic
+and stochastic actions.
+\item Confirm actions pass the evaluator's strict shape, finite-value, and bound
+checks.
+\item If MPS is required, run one forward/backward pass. Do not replace the
+CPU reference smoke test with MPS.
+\end{enumerate}
+
+Representative module evaluation after copying a listing is:
+\begin{lstlisting}[style=shell]
+.venv/bin/python -m student_rl.evaluate \
+  --agent student_rl.algorithms.cleanrl_ppo_fruit \
+  --checkpoint student_rl/checkpoints/ppo.pt \
+  --episodes 10 --seed 17 --resolution 84 \
+  --episode-limit 1000 --deterministic
+\end{lstlisting}
+Use \code{--stochastic} to sample the learned policy and
+\code{--randomize-domain} for caller-seeded randomized scenes.
+
+\section{Experimental protocol}
+A credible experiment should predeclare:
+\begin{itemize}
+\item algorithm, commit, environment configuration, reward mode, and camera;
+\item all hyperparameters and total environment transitions;
+\item at least several independent training seeds;
+\item separate deterministic-scene and domain-randomized evaluation suites;
+\item checkpoint-selection rule established before inspecting evaluation;
+\item success rate, return, length, ripe pickups, and unripe contacts per seed;
+\item mean, dispersion, and individual-seed outcomes rather than only the best
+seed;
+\item hardware, wall time, steps per second, and exact package versions.
+\end{itemize}
+
+Training reward is not a substitute for task success. Shaping terms can improve
+while the robot never removes every ripe fruit. Report \code{info["success"]}
+and pickup counts alongside return. Because the fixed scene is identical across
+caller seeds, it is useful for debugging but is not a generalization test.
+
+\section{Failure diagnosis}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.29\textwidth}>{\raggedright\arraybackslash}p{0.34\textwidth}}
+\caption{Common failure modes and controlled checks.}
+\label{tab:failures}\\
+\toprule
+Symptom & Likely mechanism & First controlled check \\
+\midrule
+\endfirsthead
+\toprule
+Symptom & Likely mechanism & First controlled check \\
+\midrule
+\endhead
+NaN loss/action & exploding update or invalid input conversion & assert image/state/action finiteness; reduce LR; inspect gradient norm \\
+No gripper changes & policy output remains inside dead band or lockout & histogram action coordinate 4 and inspect \code{gripper_vec} \\
+Good reward, no success & shaping dominates grasp/removal & plot individual reward terms and canonical success \\
+PPO instability & clipped-action approximation or stale rollout math & compare raw versus executed actions; verify stored log probability \\
+SAC process killed & replay allocation exceeds available memory & lower capacity; confirm printed byte estimate \\
+Performance differs after upgrade & unpinned dependencies or rendering change & restore recorded freeze and commit; compare deterministic fingerprint \\
+Evaluation rejects actions & wrong shape, NaN/Inf, or out-of-range output & call plug-in directly on one reset observation \\
+Episode value bias & collapsed termination and truncation flags & unit-test Equations~\ref{eq:masks} and \ref{eq:sac-target} \\
+\bottomrule
+\end{longtable}
+
+\chapter{Source-reading roadmap}
+For simulator work, read in this order:
+\begin{enumerate}
+\item \sourcefile{student_rl/env_factory.py} for the stable boundary.
+\item \sourcefile{pick_multi_strawb_hard.py} for orchestration.
+\item \sourcefile{observation.py}, \sourcefile{reward.py}, and
+\sourcefile{mujoco_utils.py} for transition outputs and lifecycle.
+\item \sourcefile{indexing.py} for name/material-based fruit classification.
+\item \sourcefile{randomisers/factory.py} and
+\sourcefile{configs/multi_strawb.yaml} for procedural construction.
+\item \sourcefile{control.py} and \sourcefile{controllers/opspace_2.py} for
+action-to-torque execution.
+\item \sourcefile{student_rl/evaluate.py} for the checkpoint plug-in contract.
+\end{enumerate}
+
+For algorithm work, trace one observation from the environment through image
+and state preprocessing, then through actor inference, action validation,
+\code{env.step}, boundary masks, storage, loss construction, and checkpoint
+evaluation. Do not begin by tuning. First establish that every tensor and mask
+matches its mathematical definition.
+
+\appendix
+
+\chapter{Complete PPO reference implementation}
+\label{app:ppo}
+The following file is the exact documentation asset used for syntax and smoke
+tests. It contains CleanRL attribution and pinned provenance.
+\lstinputlisting[style=python,caption={\code{cleanrl_ppo_fruit.py}},label={lst:ppo}]{listings/cleanrl_ppo_fruit.py}
+
+\chapter{Complete SAC reference implementation}
+\label{app:sac}
+The following file is the exact documentation asset used for syntax and smoke
+tests. Replay state is deliberately absent from its checkpoint.
+\lstinputlisting[style=python,caption={\code{cleanrl_sac_fruit.py}},label={lst:sac}]{listings/cleanrl_sac_fruit.py}
+
+\chapter{Build and verification commands}
+The documentation bundle includes six Mermaid source files, generated vector
+PDFs, a pinned CLI manifest, and \sourcefile{build.sh}. On systems where
+Puppeteer has not downloaded its default browser, set
+\code{PUPPETEER_EXECUTABLE_PATH} to a compatible Chrome or headless-shell
+binary before building. The build script uses deterministic Tectonic mode and
+writes the final artifact to \sourcefile{output/pdf}.
+
+The following checks apply to the exact files printed above:
+\begin{lstlisting}[style=shell]
+.venv/bin/python -m py_compile \
+  docs/student_rl_guide/listings/cleanrl_ppo_fruit.py \
+  docs/student_rl_guide/listings/cleanrl_sac_fruit.py
+
+.venv/bin/python -m pytest
+
+docs/student_rl_guide/build.sh
+pdfinfo output/pdf/fruit_gym_cleanrl_student_guide.pdf
+pdffonts output/pdf/fruit_gym_cleanrl_student_guide.pdf
+pdftotext output/pdf/fruit_gym_cleanrl_student_guide.pdf -
+\end{lstlisting}
+
+Integration smoke tests prove execution and interface compatibility only. A
+scientific performance claim requires the multi-seed protocol described above.
+
+\backmatter
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

@@ -1,0 +1,23 @@
+flowchart LR
+    A["image<br/>H x W x 3, uint8"] --> B["HWC -> BCHW<br/>float32 / 255"]
+    B --> C["3 convolution layers"]
+    C --> D["flatten"]
+    D --> E["Linear(inferred, 256)<br/>ReLU"]
+    F["state<br/>18, float32"] --> G["LayerNorm(18)"]
+    G --> H["Linear(18, 64)<br/>Tanh"]
+    E --> I["concatenate<br/>320 features"]
+    H --> I
+    I --> J["Linear(320, 256)<br/>Tanh"]
+    J --> K["256-D latent"]
+    K --> L["PPO actor head<br/>or PPO value head"]
+    K --> M["SAC actor head<br/>or Q-network action fusion"]
+    N["Independent encoder instances<br/>for actor, critic, Q1, and Q2"] -.-> J
+
+    classDef image fill:#e8f1ff,stroke:#2457a6,color:#10223d;
+    classDef state fill:#eaf8ee,stroke:#2c7a45,color:#173d24;
+    classDef fusion fill:#fff4df,stroke:#a66300,color:#4a2d00;
+    classDef head fill:#f3eaff,stroke:#7446a1,color:#311b49;
+    class A,B,C,D,E image;
+    class F,G,H state;
+    class I,J,K,N fusion;
+    class L,M head;

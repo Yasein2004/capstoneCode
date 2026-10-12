@@ -1,0 +1,31 @@
+flowchart TB
+    A["Student training script<br/>or student_rl.evaluate"]
+    B["RecordEpisodeStatistics<br/>episode return and length"]
+    C["_InitialSeed<br/>configured first-reset seed"]
+    D["RGBStateObservation<br/>image plus 18-D state"]
+    E["Gymnasium make wrappers<br/>TimeLimit, order checking,<br/>passive checker"]
+    F["PickMultiStrawbHardEnv-v1<br/>PickMultiStrawbHardEnv"]
+    G["Observation helpers<br/>RGB cameras and proprioception"]
+    H["Control helpers<br/>mocap target and opspace torque"]
+    I["Reward and removal helpers<br/>contacts, credit, delayed hiding"]
+    J["Randomiser pipeline<br/>MjSpec and compiled-model passes"]
+    K["MuJoCo<br/>MjSpec -> MjModel + MjData"]
+
+    A --> B --> C --> D --> E --> F
+    F --> G
+    F --> H
+    F --> I
+    F --> J
+    J --> K
+    H --> K
+    K --> G
+    K --> I
+
+    classDef public fill:#e8f1ff,stroke:#2457a6,color:#10223d;
+    classDef adapter fill:#eaf8ee,stroke:#2c7a45,color:#173d24;
+    classDef core fill:#fff4df,stroke:#a66300,color:#4a2d00;
+    classDef physics fill:#f3eaff,stroke:#7446a1,color:#311b49;
+    class A public;
+    class B,C,D,E adapter;
+    class F,G,H,I,J core;
+    class K physics;

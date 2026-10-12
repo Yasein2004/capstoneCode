@@ -1,0 +1,12 @@
+{
+  "name": "fruit-gym-student-guide-build",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pinned Mermaid renderer for the Fruit Gym student guide",
+  "engines": {
+    "node": "^18.19 || >=20"
+  },
+  "devDependencies": {
+    "@mermaid-js/mermaid-cli": "11.16.0"
+  }
+}

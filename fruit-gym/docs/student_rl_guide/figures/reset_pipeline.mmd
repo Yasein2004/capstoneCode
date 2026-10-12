@@ -1,0 +1,45 @@
+flowchart LR
+    subgraph SEED["1. Seed selection"]
+        direction TB
+        A["env.reset(seed=s)"] --> B["Gymnasium initializes<br/>np_random"]
+        B --> C{"randomize_domain?"}
+        C -- "no" --> D["Fresh RNG<br/>fixed seed 17"]
+        C -- "yes" --> E["Gymnasium np_random<br/>caller-seeded"]
+    end
+
+    subgraph SPEC["2. Rebuild model"]
+        direction TB
+        F["Copy immutable<br/>base MjSpec"] --> G["Ordered spec randomisers:<br/>spawn, mesh, scale"]
+        G --> H["Compile fresh MjModel<br/>and create MjData"]
+        H --> I["Restore timestep/dimensions;<br/>rebuild renderer and handles"]
+    end
+
+    subgraph INIT["3. Initialize dynamics"]
+        direction TB
+        J["Reset arm, gripper,<br/>and mocap"] --> K["Compiled-model randomisers:<br/>light, pose, material,<br/>camera, table, hard mode"]
+        K --> L["Clear velocity/force;<br/>mj_forward"]
+        L --> M["Operational-space<br/>settling"]
+    end
+
+    subgraph READY["4. Validate and expose"]
+        direction TB
+        N{"finite pose and<br/>tolerances met?"}
+        N -- "yes" --> O["Index fruit/stems;<br/>classify ripeness"]
+        O --> P["Clear episode caches,<br/>counters, timers, potentials"]
+        P --> Q["Choose base or randomized<br/>action scales"]
+        Q --> R["Return initial<br/>observation"]
+    end
+
+    D --> F
+    E --> F
+    I --> J
+    M --> N
+    N -- "no: retry" --> F
+    V["100-attempt guard does not cover<br/>the current non-finite retry branch"] -.-> N
+
+    classDef decision fill:#fff1d6,stroke:#a66400,color:#4f3100;
+    classDef model fill:#f2eaff,stroke:#7446a1,color:#301b46;
+    classDef state fill:#e9f8ee,stroke:#287944,color:#143d22;
+    class C,N decision;
+    class F,G,H,I,J,K,L,M model;
+    class O,P,Q,R,V state;

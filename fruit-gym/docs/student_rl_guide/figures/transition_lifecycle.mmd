@@ -1,0 +1,39 @@
+flowchart LR
+    subgraph INPUT["1. Validate and control"]
+        direction TB
+        A["step(action)"] --> B["Check shape;<br/>clip Box bounds"]
+        B --> C["Decode<br/>[z, y, x, yaw, grasp]"]
+        C --> D["Rotate local displacement;<br/>clip workspace/orientation"]
+        D --> E["Threshold gripper command;<br/>0.6 s lockout"]
+    end
+
+    subgraph PHYSICS["2. Simulate and credit"]
+        direction TB
+        F["Run control_dt:<br/>50 substeps by default"] --> G["Snapshot removals<br/>already pending"]
+        G --> H["Analyze contacts and<br/>reward-only quantities"]
+        H --> I{"new valid<br/>ripe grasp?"}
+        I -- "yes" --> J["Credit once; increment;<br/>schedule delay N"]
+        I -- "no" --> K["No new credit"]
+        J --> L["Sum weighted dense terms;<br/>clip total reward"]
+        K --> L
+    end
+
+    subgraph OUTPUT["3. Remove and return"]
+        direction TB
+        M["Decrement only timers<br/>pending before this step"] --> N["For timer <= 0: hide fruit,<br/>disable collision, remove target"]
+        N --> O["Success iff no ripe<br/>targets remain"]
+        O --> P["Build post-removal<br/>observation"]
+        P --> Q["Return obs, reward,<br/>terminated, false, info"]
+    end
+
+    E --> F
+    L --> M
+
+    classDef action fill:#e8f1ff,stroke:#2457a6,color:#10223d;
+    classDef physics fill:#f3eaff,stroke:#7446a1,color:#311b49;
+    classDef reward fill:#fff4df,stroke:#a66300,color:#4a2d00;
+    classDef result fill:#eaf8ee,stroke:#2c7a45,color:#173d24;
+    class A,B,C,D,E action;
+    class F,G physics;
+    class H,I,J,K,L,M,N,O reward;
+    class P,Q result;
