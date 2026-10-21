@@ -44,6 +44,10 @@ for _p in (ROOT, ROOT / "DrM"):         # front of sys.path: DrM/utils.py must w
         sys.path.insert(0, str(_p))
 
 from dm_env import specs
+import sys
+sys.path.append(r'C:\Users\ACER\Desktop\f_2\fruit-gym')
+sys.path.append(r'C:\Users\ACER\Desktop\f_2\DrM')
+
 
 from student_rl import checkpointing
 from student_rl.drm_adapter import FruitGymWrapper
