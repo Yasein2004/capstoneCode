@@ -32,7 +32,13 @@ from .control import (
 )
 from .observation import get_obs
 from .indexing import index_fruits_and_stems
-from .reward import compute_reward, RewardConfig, get_privileged_info
+from .reward import (
+    compute_reward,
+    RewardConfig,
+    get_privileged_info,
+    init_potentials,
+    rebase_potentials_after_removal,
+)
 from .mujoco_utils import snapshot_pending_removals, tick_removal_timers
 import os
 sys.path.append(r'C:\Users\ACER\Desktop\f_2\fruit-gym\fruit-gym')
@@ -80,9 +86,15 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
         render_mode: str = "rgb_array",
         config_path: Optional[Union[str, Path]] = None,
         include_privileged_obs: bool = False,
+        settle_extra_s: float = 3.0,
+        settle_v_tol: float = 0.003,
+        settle_damping_scale: float = 0.3,
         **kwargs,
     ):
         control_dt, physics_dt, n_substeps = self._validate_timing(control_dt, physics_dt)
+        settle_extra_s, settle_v_tol, settle_damping_scale = self._validate_settle(
+            settle_extra_s, settle_v_tol, settle_damping_scale
+        )
         if ee_dof not in (3, 4, 6):
             raise ValueError("ee_dof must be 3, 4, or 6")
         if (
@@ -102,6 +114,13 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
         self._physics_dt = physics_dt
         self._n_substeps = n_substeps
         self._reset_settle_steps = int(np.ceil(0.5 / physics_dt))
+        # Extra settling before the fruit reference positions are recorded (see
+        # _settle_fruit_before_snapshot).
+        self._settle_extra_s = settle_extra_s
+        self._settle_v_tol = settle_v_tol
+        self._settle_damping_scale = settle_damping_scale
+        self._last_reset_stats = {}
+        self._pending_texture_sync = []
         self.frame_skip = 1
 
         # Defaults
@@ -243,6 +262,29 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
             raise ValueError("control_dt must be an integer multiple of physics_dt")
         return control_dt, physics_dt, n_substeps
 
+    @staticmethod
+    def _validate_settle(settle_extra_s, settle_v_tol, settle_damping_scale) -> tuple[float, float, float]:
+        values = {}
+        for name, value in (
+            ("settle_extra_s", settle_extra_s),
+            ("settle_v_tol", settle_v_tol),
+            ("settle_damping_scale", settle_damping_scale),
+        ):
+            try:
+                value = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{name} must be a finite number") from exc
+            if not np.isfinite(value):
+                raise ValueError(f"{name} must be a finite number")
+            values[name] = value
+        if values["settle_extra_s"] < 0:
+            raise ValueError("settle_extra_s must be non-negative")
+        if values["settle_v_tol"] <= 0:
+            raise ValueError("settle_v_tol must be positive")
+        if not 0 < values["settle_damping_scale"] <= 1:
+            raise ValueError("settle_damping_scale must be in (0, 1]")
+        return values["settle_extra_s"], values["settle_v_tol"], values["settle_damping_scale"]
+
     def _bootstrap_constants(self) -> None:
         """Mirror constants to instance attributes used by helpers for compatibility."""
         self._PANDA_HOME = PANDA_HOME.astype(np.float32)
@@ -273,12 +315,196 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
             raise RuntimeError("Cannot render a closed environment")
         self._set_renderer_camera(camera_name)
         if render_mode in {"rgb_array", "depth_array", "rgbd_tuple"}:
-            viewer = self.mujoco_renderer._get_viewer("rgb_array")
+            viewer = self._offscreen_viewer()
             return viewer.render(render_mode, camera_id=self.mujoco_renderer.camera_id)
         return self.mujoco_renderer.render(render_mode)
 
+    def _offscreen_viewer(self):
+        """Return this env's offscreen viewer with its OpenGL context made current.
+
+        gymnasium binds a GLFW context only when it is created (or when one renderer
+        owns several viewers), so with two envs in one process the context created
+        last stays current and the other env would render into it with the wrong GPU
+        assets.  Re-binding is cheap, so do it before every use.
+        """
+        viewer = self.mujoco_renderer._get_viewer("rgb_array")
+        viewer.make_context_current()
+        return viewer
+
+    # Model sizes that determine the layout of an MjrContext / MjvScene.
+    _GPU_ASSET_COUNT_FIELDS = ("nmesh", "ntex", "nmat", "nhfield", "nskin", "nflex")
+
+    @classmethod
+    def _gpu_asset_counts(cls, model) -> tuple:
+        return tuple(int(getattr(model, name, 0)) for name in cls._GPU_ASSET_COUNT_FIELDS)
+
+    @staticmethod
+    def _context_material_table_matches(con, model) -> bool:
+        """True if the material->texture table cached in `con` matches `model`.
+
+        mjr_makeContext copies texrepeat/texuniform only for textured materials,
+        so those are compared for textured materials only.
+        """
+        nmat = int(model.nmat)
+        if nmat == 0:
+            return True
+        texid = np.asarray(model.mat_texid).reshape(nmat, -1)
+        if not np.array_equal(np.asarray(con.mat_texid)[: texid.size], texid.ravel()):
+            return False
+        textured = np.any(texid >= 0, axis=1)
+        con_uniform = np.asarray(con.mat_texuniform)[:nmat]
+        con_repeat = np.asarray(con.mat_texrepeat)[: 2 * nmat].reshape(nmat, 2)
+        return bool(
+            np.array_equal(con_uniform[textured], np.asarray(model.mat_texuniform)[textured])
+            and np.allclose(con_repeat[textured], np.asarray(model.mat_texrepeat)[textured])
+        )
+
+    @staticmethod
+    def _texture_segment(model, i: int):
+        size = int(model.tex_width[i]) * int(model.tex_height[i]) * int(model.tex_nchannel[i])
+        adr = int(model.tex_adr[i])
+        return slice(adr, adr + size)
+
+    @classmethod
+    def _texture_differs(cls, old_model, new_model, i: int) -> bool:
+        def shape(m):
+            return (int(m.tex_type[i]), int(m.tex_width[i]), int(m.tex_height[i]), int(m.tex_nchannel[i]))
+
+        if shape(old_model) != shape(new_model):
+            return True
+        return not np.array_equal(
+            old_model.tex_data[cls._texture_segment(old_model, i)],
+            new_model.tex_data[cls._texture_segment(new_model, i)],
+        )
+
+    # (data array, address array, count array, values per element) uploaded by mjr_uploadMesh.
+    _MESH_ARRAYS = (
+        ("mesh_vert", "mesh_vertadr", "mesh_vertnum", 3),
+        ("mesh_normal", "mesh_normaladr", "mesh_normalnum", 3),
+        ("mesh_texcoord", "mesh_texcoordadr", "mesh_texcoordnum", 2),
+        ("mesh_face", "mesh_faceadr", "mesh_facenum", 3),
+        ("mesh_facenormal", "mesh_faceadr", "mesh_facenum", 3),
+        ("mesh_facetexcoord", "mesh_faceadr", "mesh_facenum", 3),
+    )
+
+    @classmethod
+    def _mesh_differs(cls, old_model, new_model, i: int) -> bool:
+        for data_name, adr_name, num_name, width in cls._MESH_ARRAYS:
+            n_old = int(getattr(old_model, num_name)[i])
+            n_new = int(getattr(new_model, num_name)[i])
+            if n_old != n_new:
+                return True
+            a_old = int(getattr(old_model, adr_name)[i])
+            a_new = int(getattr(new_model, adr_name)[i])
+            if n_new == 0 or a_old < 0 or a_new < 0:
+                if (a_old < 0) != (a_new < 0):
+                    return True
+                continue
+            old = getattr(old_model, data_name).reshape(-1)[a_old * width:(a_old + n_new) * width]
+            new = getattr(new_model, data_name).reshape(-1)[a_new * width:(a_new + n_new) * width]
+            if not np.array_equal(old, new):
+                return True
+        return False
+
+    def _refresh_viewer_gpu_assets(self, viewer, built_from):
+        """Bring the viewer's MjrContext in line with the freshly compiled self.model.
+
+        reset_model recompiles the model every episode and the scale/mesh
+        randomisers change mesh vertices, so the meshes uploaded when the context
+        was created would be drawn at stale sizes.  Re-upload into the viewer's own
+        context (which is never freed, see _rebuild_renderer) every mesh whose
+        geometry differs from `built_from` (the model the context currently
+        mirrors), and every height field.  If the asset layout differs from
+        `built_from`, rebuild the context in place instead.
+
+        Returns the texture plan _sync_viewer_textures needs once the randomisers
+        have run: {"rebuilt": bool, "stale": {texture id: compiled pixels} for the
+        textures whose compiled pixels differ from what the context holds,
+        "compiled": {texture id: compiled pixels} of every texture if the context
+        was rebuilt (it then holds the compiled pixels), else None}.
+        """
+        model = self.model
+        viewer.make_context_current()
+        con = viewer.con
+        if (
+            self._gpu_asset_counts(built_from) != self._gpu_asset_counts(model)
+            or int(con.ntexture) != int(model.ntex)
+            or not self._context_material_table_matches(con, model)
+        ):
+            con.free()
+            viewer.con = mujoco.MjrContext(model, mujoco.mjtFontScale.mjFONTSCALE_150)
+            viewer.scn = mujoco.MjvScene(model, int(viewer.scn.maxgeom))
+            viewer._set_mujoco_buffer()
+            return {
+                "rebuilt": True,
+                "stale": {},
+                "compiled": {
+                    i: model.tex_data[self._texture_segment(model, i)].copy()
+                    for i in range(int(model.ntex))
+                },
+            }
+        for i in range(int(model.nmesh)):
+            if self._mesh_differs(built_from, model, i):
+                mujoco.mjr_uploadMesh(model, con, i)
+        for i in range(int(model.nhfield)):
+            mujoco.mjr_uploadHField(model, con, i)
+        return {
+            "rebuilt": False,
+            "stale": {
+                i: model.tex_data[self._texture_segment(model, i)].copy()
+                for i in range(int(model.ntex))
+                if self._texture_differs(built_from, model, i)
+            },
+            "compiled": None,
+        }
+
+    def _sync_viewer_textures(self) -> None:
+        """Upload the textures whose pixels differ from what each context holds.
+
+        Called after the model-level randomisers.  Invariant: a context's textures
+        equal the tex_data of the model its viewer pointed at after the previous
+        sync (`built_from`), or the compiled pixels if the context was just rebuilt,
+        because everything that uploads into the context (the skybox randomiser,
+        this method) writes model.tex_data first.  A texture a randomiser modified
+        during this reset was already uploaded by it into the "rgb_array" viewer's
+        context (the only context passed as ctx), so it is skipped there; other
+        viewers (e.g. "human") get every texture that differs from what they hold.
+        This avoids uploading the 512x3072 skybox cube map (~150 ms) twice per reset.
+        """
+        pending, self._pending_texture_sync = self._pending_texture_sync, []
+        model = self.model
+        for viewer_key, viewer, built_from, plan in pending:
+            if viewer.model is not model:
+                continue
+            viewer.make_context_current()
+            receives_ctx = viewer_key == "rgb_array"
+            stale, compiled = plan["stale"], plan["compiled"]
+            for i in range(int(model.ntex)):
+                current = model.tex_data[self._texture_segment(model, i)]
+                if i in stale:
+                    # The context holds built_from's pixels; upload unless a
+                    # randomiser already uploaded its own version through ctx.
+                    if receives_ctx and not np.array_equal(current, stale[i]):
+                        continue
+                elif receives_ctx:
+                    continue
+                elif compiled is not None:
+                    if np.array_equal(current, compiled[i]):
+                        continue
+                elif not self._texture_differs(built_from, model, i):
+                    continue
+                mujoco.mjr_uploadTexture(model, viewer.con, i)
+
     def _rebuild_renderer(self) -> None:
-        """Update existing renderer references in-place to avoid destroying OpenGL GLFW contexts."""
+        """Point the existing renderer at the new model/data and refresh its GPU assets.
+
+        The renderer and its OpenGL contexts are deliberately reused: closing a
+        gymnasium OffScreenViewer calls glfw.terminate(), which destroys every GLFW
+        context in the process (including those of other envs).  Meshes are
+        re-uploaded here; textures are synchronised by _sync_viewer_textures once
+        the model-level randomisers have run.
+        """
+        self._pending_texture_sync = []
         if getattr(self, "mujoco_renderer", None) is None:
             self.mujoco_renderer = MujocoRenderer(
                 self.model,
@@ -293,8 +519,11 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
             for viewer_key in ("human", "rgb_array", "depth_array"):
                 viewer = self.mujoco_renderer._viewers.get(viewer_key)
                 if viewer is not None:
+                    built_from = viewer.model
                     viewer.model = self.model
                     viewer.data = self.data
+                    plan = self._refresh_viewer_gpu_assets(viewer, built_from)
+                    self._pending_texture_sync.append((viewer_key, viewer, built_from, plan))
 
     def _reset_episode_state(self) -> None:
         self.prev_action = np.zeros(self.action_space.shape, dtype=np.float32)
@@ -363,10 +592,101 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
         data = mujoco.MjData(model)
         return model, data
 
+    # Maximum number of compile/settle attempts in reset_model before giving up.
+    _max_reset_attempts = 100
+
+    def _opspace_hold_step(self) -> None:
+        """One physics step holding the pinch site at the mocap target (reset settling)."""
+        tau = opspace(
+            model=self.model,
+            data=self.data,
+            site_id=self._pinch_site_id,
+            dof_ids=self._panda_dof_ids,
+            pos=self.data.mocap_pos[0],
+            ori=self.data.mocap_quat[0],
+            joint=self._PANDA_HOME,
+            gravity_comp=True,
+        )
+        self.data.ctrl[self._panda_ctrl_ids] = tau
+        mujoco.mj_step(self.model, self.data)
+
+    def _pinch_pose_is_finite(self) -> bool:
+        return bool(
+            np.all(np.isfinite(self.data.sensor("pinch_pos").data))
+            and np.all(np.isfinite(self.data.sensor("pinch_quat").data))
+        )
+
+    def _plant_dof_ids(self) -> np.ndarray:
+        """DoFs that do not belong to the robot (arm joints and fingers), i.e. the plants."""
+        robot_joints = {int(j) for j in self._panda_dof_ids}
+        for name in ("finger_joint1", "finger_joint2"):
+            jid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, name)
+            if jid >= 0:
+                robot_joints.add(int(jid))
+        dof_jnt = np.asarray(self.model.dof_jntid)
+        return np.flatnonzero(~np.isin(dof_jnt, sorted(robot_joints)))
+
+    def _settle_fruit_before_snapshot(self) -> bool:
+        """Let the vines finish sagging before the fruit reference positions are taken.
+
+        After the 0.5 s settle the vines are still moving (measured: with an idle
+        robot ripe fruit drifted up to 4.7 cm from the old snapshot, and the pick
+        check in reward.py requires < 5 cm).  Keep holding the arm with the same
+        opspace hold and step in ~0.1 s chunks until the fastest fruit moves slower
+        than settle_v_tol (finite difference over the chunk) or settle_extra_s of
+        simulated time has passed.
+
+        The vine joints are heavily over-damped, so the sag creeps slowly.  While
+        the speed is above the tolerance the plant DoF damping is temporarily
+        scaled by settle_damping_scale (the equilibrium is unchanged, it is only
+        reached sooner); the stopping test is always confirmed on a chunk run with
+        the original damping, which is restored before returning.
+
+        Returns False if the simulation became non-finite.
+        """
+        dt = self._physics_dt
+        max_steps = int(round(self._settle_extra_s / dt))
+        chunk = max(1, int(round(0.1 / dt)))
+        gids = np.array(
+            [int(inst.fruit_geoms[0]) for inst in self.fruit_instances.values() if inst.fruit_geoms],
+            dtype=int,
+        )
+        steps = 0
+        speed = float("nan")
+        if max_steps > 0 and gids.size > 0:
+            plant_dofs = self._plant_dof_ids()
+            damping = self.model.dof_damping[plant_dofs].copy()
+            reduced = self._settle_damping_scale != 1.0 and plant_dofs.size > 0
+            if reduced:
+                self.model.dof_damping[plant_dofs] = damping * self._settle_damping_scale
+            try:
+                while steps < max_steps:
+                    n = min(chunk, max_steps - steps)
+                    p0 = self.data.geom_xpos[gids].copy()
+                    for _ in range(n):
+                        self._opspace_hold_step()
+                    steps += n
+                    disp = self.data.geom_xpos[gids] - p0
+                    if not np.all(np.isfinite(disp)):
+                        return False
+                    speed = float(np.max(np.linalg.norm(disp, axis=1))) / (n * dt)
+                    if speed < self._settle_v_tol:
+                        if not reduced:
+                            break
+                        # Confirm with the original damping on the next chunk.
+                        self.model.dof_damping[plant_dofs] = damping
+                        reduced = False
+            finally:
+                self.model.dof_damping[plant_dofs] = damping
+        self._last_reset_stats.update(
+            settle_extra_time=steps * dt,
+            settle_final_speed=speed,
+        )
+        return self._pinch_pose_is_finite()
+
     def reset_model(self):
-        attempt = 0
-        while True:
-            attempt += 1
+        self._last_reset_stats = {}
+        for attempt in range(1, self._max_reset_attempts + 1):
             self._mj_spec = self._base_spec.copy()
             rng = self.np_random if self.randomize_domain else np.random.default_rng(17)
 
@@ -381,7 +701,11 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
             self.data = mujoco.MjData(self.model)
             self._rebuild_renderer()
             self._index_handles()
-            self._reset_arm_and_gripper()
+            # Every spawned plant is still at its default mount here (the pose
+            # randomiser moves them below), so they all overlap: with collisions
+            # enabled this forward/step generated thousands of contacts (up to
+            # 1.6 GB of arena) and kicked the plants.  Only the arm kinematics matter.
+            self._reset_arm_and_gripper(disable_contacts=True)
 
             self.data.mocap_pos[0] = self.initial_position
             self.data.mocap_quat[0] = np.roll(self.initial_orientation, 1)
@@ -390,8 +714,11 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
                 if not r.affects_spec:
                     ctx = None
                     if r.needs_ctx:
-                        ctx = self.mujoco_renderer._get_viewer("rgb_array").con
+                        # Bind this env's context first: textures uploaded through
+                        # ctx must land in this env's context, not another env's.
+                        ctx = self._offscreen_viewer().con
                     r.apply(spec=None, model=self.model, data=self.data, rng=rng, ctx=ctx)
+            self._sync_viewer_textures()
 
             self.data.qvel[:] = 0
             self.data.qacc[:] = 0
@@ -407,83 +734,83 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
             desired_quat = self.data.mocap_quat[0].copy()
 
             for _ in range(self._reset_settle_steps):
-                tau = opspace(
-                    model=self.model,
-                    data=self.data,
-                    site_id=self._pinch_site_id,
-                    dof_ids=self._panda_dof_ids,
-                    pos=self.data.mocap_pos[0],
-                    ori=self.data.mocap_quat[0],
-                    joint=self._PANDA_HOME,
-                    gravity_comp=True,
-                )
-                self.data.ctrl[self._panda_ctrl_ids] = tau
-                mujoco.mj_step(self.model, self.data)
+                self._opspace_hold_step()
+
+            # Every failure path below falls through to the next attempt, so the
+            # attempt cap applies to all of them (a persistent NaN used to loop forever).
+            if not self._pinch_pose_is_finite():
+                continue
 
             current_pos = self.data.sensor("pinch_pos").data.copy()
             current_quat = self.data.sensor("pinch_quat").data.copy()
-            if (
-                np.any(np.isnan(current_pos))
-                or np.any(np.isnan(current_quat))
-                or np.any(np.isinf(current_pos))
-                or np.any(np.isinf(current_quat))
-            ):
-                continue
-
             pos_diff = np.linalg.norm(current_pos - desired_pos)
             cq = current_quat / np.linalg.norm(current_quat)
             dq = desired_quat / np.linalg.norm(desired_quat)
             dot = float(np.clip(abs(np.dot(cq, dq)), -1.0, 1.0))
             orient_diff = 2 * np.arccos(dot)
 
-            if pos_diff < 0.1 and orient_diff < 0.2:
-                (
-                    fruit_instances,
-                    ripe_ids,
-                    unripe_ids,
-                    stem_to_fruit,
-                ) = index_fruits_and_stems(self.model, ripe_mats=self.ripe_mats)
+            if not (pos_diff < 0.1 and orient_diff < 0.2):
+                continue
 
-                self.fruit_instances = {int(fid): inst for fid, inst in fruit_instances.items()}
-                self.ripe_ids = [int(i) for i in ripe_ids]
-                self.unripe_ids = [int(i) for i in unripe_ids]
-                self.stem_to_fruit = {int(k): int(v) for k, v in stem_to_fruit.items()}
+            (
+                fruit_instances,
+                ripe_ids,
+                unripe_ids,
+                stem_to_fruit,
+            ) = index_fruits_and_stems(self.model, ripe_mats=self.ripe_mats)
 
-                self.red_blocks = sorted(self.ripe_ids)
-                self.green_blocks = sorted(self.unripe_ids)
+            self.fruit_instances = {int(fid): inst for fid, inst in fruit_instances.items()}
+            self.ripe_ids = [int(i) for i in ripe_ids]
+            self.unripe_ids = [int(i) for i in unripe_ids]
+            self.stem_to_fruit = {int(k): int(v) for k, v in stem_to_fruit.items()}
 
-                self.red_positions = {}
-                self.green_positions = {}
+            if not self._settle_fruit_before_snapshot():
+                continue
 
-                for fid in self.red_blocks:
-                    inst = self.fruit_instances.get(fid)
-                    if inst and getattr(inst, "fruit_geoms", None):
-                        gid = int(inst.fruit_geoms[0])
-                        self.red_positions[fid] = self.data.geom_xpos[gid].copy()
+            self.red_blocks = sorted(self.ripe_ids)
+            self.green_blocks = sorted(self.unripe_ids)
 
-                for fid in self.green_blocks:
-                    inst = self.fruit_instances.get(fid)
-                    if inst and getattr(inst, "fruit_geoms", None):
-                        gid = int(inst.fruit_geoms[0])
-                        self.green_positions[fid] = self.data.geom_xpos[gid].copy()
+            self.red_positions = {}
+            self.green_positions = {}
 
-                self._reset_episode_state()
+            for fid in self.red_blocks:
+                inst = self.fruit_instances.get(fid)
+                if inst and getattr(inst, "fruit_geoms", None):
+                    gid = int(inst.fruit_geoms[0])
+                    self.red_positions[fid] = self.data.geom_xpos[gid].copy()
 
-                if self.randomize_domain and self._as_enabled:
-                    pos_mult = self.np_random.uniform(1.0 - self._pos_jitter, 1.0 + self._pos_jitter) if self._pos_jitter > 0.0 else 1.0
-                    rot_mult = self.np_random.uniform(1.0 - self._rot_jitter, 1.0 + self._rot_jitter) if self._rot_jitter > 0.0 else 1.0
-                    self.pos_scale = self._base_pos_scale * pos_mult
-                    self.rot_scale = self._base_rot_scale * rot_mult
-                else:
-                    self.pos_scale = self._base_pos_scale
-                    self.rot_scale = self._base_rot_scale
+            for fid in self.green_blocks:
+                inst = self.fruit_instances.get(fid)
+                if inst and getattr(inst, "fruit_geoms", None):
+                    gid = int(inst.fruit_geoms[0])
+                    self.green_positions[fid] = self.data.geom_xpos[gid].copy()
 
-                if self.include_privileged_obs:
-                    self.current_privileged_info = get_privileged_info(self)
-                return get_obs(self)
+            self._reset_episode_state()
+
+            if self.randomize_domain and self._as_enabled:
+                pos_mult = self.np_random.uniform(1.0 - self._pos_jitter, 1.0 + self._pos_jitter) if self._pos_jitter > 0.0 else 1.0
+                rot_mult = self.np_random.uniform(1.0 - self._rot_jitter, 1.0 + self._rot_jitter) if self._rot_jitter > 0.0 else 1.0
+                self.pos_scale = self._base_pos_scale * pos_mult
+                self.rot_scale = self._base_rot_scale * rot_mult
             else:
-                if attempt > 100:
-                    raise RuntimeError("Failed to achieve valid reset after multiple attempts")
+                self.pos_scale = self._base_pos_scale
+                self.rot_scale = self._base_rot_scale
+
+            priv = None
+            if self.reward_cfg.use_potential_rewards or self.include_privileged_obs:
+                priv = get_privileged_info(self)
+            if self.reward_cfg.use_potential_rewards:
+                # Start the shaping from the potentials of the actual initial state;
+                # starting from 0 put a spurious -Phi(s0) term on the first step.
+                init_potentials(self, priv)
+            if self.include_privileged_obs:
+                self.current_privileged_info = priv
+            self._last_reset_stats["attempts"] = attempt
+            return get_obs(self)
+
+        raise RuntimeError(
+            f"Failed to achieve valid reset after {self._max_reset_attempts} attempts"
+        )
 
     def step(self, action):
         if np.array(action).shape != self.action_space.shape:
@@ -524,7 +851,11 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
 
         pending_before = snapshot_pending_removals(self)
         reward, info = compute_reward(self, action)
-        tick_removal_timers(self, pending_before)
+        removed = tick_removal_timers(self, pending_before)
+        if removed and self.reward_cfg.use_potential_rewards:
+            # compute_reward evaluated Phi(s_t) with the removed fruit still present;
+            # use the post-removal potentials (Phi = 0 once no ripe fruit remain).
+            reward = float(np.clip(reward + rebase_potentials_after_removal(self, info), -1e4, 1e4))
         info["success"] = len(self.red_blocks) == 0
 
         if self.include_privileged_obs:
@@ -552,19 +883,37 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
         if getattr(self, "_closed", False):
             return
         self._closed = True
-        super().close()
+        renderer = getattr(self, "mujoco_renderer", None)
+        if renderer is not None:
+            # Free only this env's GL resources.  gymnasium's viewer.close() also
+            # calls glfw.terminate(), which would destroy the OpenGL contexts of
+            # every other env still alive in this process.
+            for viewer in list(renderer._viewers.values()):
+                try:
+                    viewer.make_context_current()
+                    viewer.con.free()
+                finally:
+                    viewer.free()
+            renderer._viewers.clear()
+            renderer.viewer = None
         self.mujoco_renderer = None
 
     # ---------------------------
     # Robot reset helpers
     # ---------------------------
 
-    def _reset_arm_and_gripper(self) -> None:
-        self.data.qpos[self._panda_dof_ids] = self._PANDA_HOME
-        self.data.qpos[7:9] = self._GRIPPER_HOME
-        self.data.ctrl[self._gripper_ctrl_id] = self._GRIPPER_MAX
-        self.gripper_vec = self.gripper_dict["open"]
-        mujoco.mj_forward(self.model, self.data)
-        self.data.mocap_pos[0] = self.data.sensor("pinch_pos").data.copy()
-        self.data.mocap_quat[0] = self.data.sensor("pinch_quat").data.copy()
-        mujoco.mj_step(self.model, self.data)
+    def _reset_arm_and_gripper(self, disable_contacts: bool = False) -> None:
+        disableflags = self.model.opt.disableflags
+        if disable_contacts:
+            self.model.opt.disableflags = disableflags | int(mujoco.mjtDisableBit.mjDSBL_CONTACT)
+        try:
+            self.data.qpos[self._panda_dof_ids] = self._PANDA_HOME
+            self.data.qpos[7:9] = self._GRIPPER_HOME
+            self.data.ctrl[self._gripper_ctrl_id] = self._GRIPPER_MAX
+            self.gripper_vec = self.gripper_dict["open"]
+            mujoco.mj_forward(self.model, self.data)
+            self.data.mocap_pos[0] = self.data.sensor("pinch_pos").data.copy()
+            self.data.mocap_quat[0] = self.data.sensor("pinch_quat").data.copy()
+            mujoco.mj_step(self.model, self.data)
+        finally:
+            self.model.opt.disableflags = disableflags

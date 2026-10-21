@@ -22,10 +22,14 @@ class LightingRandomiser(Randomiser):
         self.specular_rng = specular_range
 
     def apply(self, *, spec, model, data, rng, ctx=None):
-        # move light0 (assumed to exist)
+        # move light0 (assumed to exist).  The range is an *offset* from the light's
+        # nominal position (as in the legacy envs/randomization.py:lighting_noise,
+        # which adds it to init_light_pos); using it as an absolute position put the
+        # light at z in [-0.05, 0.2], below the scene.  The env compiles a fresh model
+        # every reset, so body_pos still holds the nominal position here.
         light_bid = model.body("light0").id
         if light_bid is not None:
-            model.body_pos[light_bid] = rng.uniform(self.pos_low, self.pos_high)
+            model.body_pos[light_bid] = model.body_pos[light_bid] + rng.uniform(self.pos_low, self.pos_high)
 
         # colour/intensity
         def _rand_rgb(lo_hi):

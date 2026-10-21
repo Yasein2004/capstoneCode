@@ -5,17 +5,18 @@ from collections import defaultdict
 import torch
 from termcolor import colored
 from torch.utils.tensorboard import SummaryWriter
-import wandb
 
 COMMON_TRAIN_FORMAT = [('frame', 'F', 'int'), ('step', 'S', 'int'),
                        ('episode', 'E', 'int'), ('episode_length', 'L', 'int'),
                        ('episode_reward', 'R', 'float'),
                        ('buffer_size', 'BS', 'int'), ('fps', 'FPS', 'float'),
+                       ('ripe_fruits_picked', 'RIPE', 'int'), ('success', 'SUC', 'int'),
                        ('total_time', 'T', 'time')]
 
 COMMON_EVAL_FORMAT = [('frame', 'F', 'int'), ('step', 'S', 'int'),
                       ('episode', 'E', 'int'), ('episode_length', 'L', 'int'),
                       ('episode_reward', 'R', 'float'),
+                      ('ripe_fruits_picked', 'RIPE', 'float'),
                       ('total_time', 'T', 'time'),
                       ('success_rate', 'SR', 'float')]
 
@@ -58,16 +59,17 @@ class MetersGroup(object):
 
     def _remove_old_entries(self, data):
         rows = []
-        with self._csv_file_name.open('r') as f:
+        with self._csv_file_name.open('r', newline='') as f:
             reader = csv.DictReader(f)
             for row in reader:
                 if float(row['episode']) >= data['episode']:
                     break
                 rows.append(row)
-        with self._csv_file_name.open('w') as f:
+        with self._csv_file_name.open('w', newline='') as f:
             writer = csv.DictWriter(f,
                                     fieldnames=sorted(data.keys()),
-                                    restval=0.0)
+                                    restval=0.0,
+                                    extrasaction='ignore')
             writer.writeheader()
             for row in rows:
                 writer.writerow(row)
@@ -79,10 +81,11 @@ class MetersGroup(object):
                 self._remove_old_entries(data)
                 should_write_header = False
 
-            self._csv_file = self._csv_file_name.open('a')
+            self._csv_file = self._csv_file_name.open('a', newline='')
             self._csv_writer = csv.DictWriter(self._csv_file,
                                               fieldnames=sorted(data.keys()),
-                                              restval=0.0)
+                                              restval=0.0,
+                                              extrasaction='ignore')
             if should_write_header:
                 self._csv_writer.writeheader()
 
@@ -91,7 +94,7 @@ class MetersGroup(object):
 
     def _format(self, key, value, ty):
         if ty == 'int':
-            value = int(value)
+            value = int(value) if value == value else -1
             return f'{key}: {value}'
         elif ty == 'float':
             return f'{key}: {value:.04f}'
@@ -99,7 +102,7 @@ class MetersGroup(object):
             value = str(datetime.timedelta(seconds=int(value)))
             return f'{key}: {value}'
         else:
-            raise f'invalid format type: {ty}'
+            raise ValueError(f'invalid format type: {ty}')
 
     def _dump_to_console(self, data, prefix):
         prefix = colored(prefix, 'yellow' if prefix == 'train' else 'green')
@@ -122,11 +125,14 @@ class MetersGroup(object):
         self._meters.clear()
 
     def _dump_to_wandb(self, data):
+        import wandb  # optional dependency, only needed when use_wandb=True
         wandb.log(data)
 
 
 class Logger(object):
-    def __init__(self, log_dir, use_tb=False, use_wandb=False):
+    def __init__(self, log_dir, use_tb=False, use_wandb=False, purge_step=None):
+        # purge_step (on resume): TensorBoard drops events at or after this step written by an
+        # earlier process that crashed after its last checkpoint.
         self._log_dir = log_dir
         self._train_mg = MetersGroup(log_dir / 'train.csv',
                                      formating=COMMON_TRAIN_FORMAT,
@@ -136,7 +142,7 @@ class Logger(object):
                                     use_wandb=use_wandb)
 
         if use_tb:
-            self._sw = SummaryWriter(str(log_dir / 'tb'))
+            self._sw = SummaryWriter(str(log_dir / 'tb'), purge_step=purge_step)
         else:
             self._sw = None
         self.use_wandb = use_wandb
@@ -166,6 +172,14 @@ class Logger(object):
     def log_and_dump_ctx(self, step, ty):
         return LogAndDumpCtx(self, step, ty)
 
+    def close(self):
+        for mg in (self._train_mg, self._eval_mg):
+            if mg._csv_file is not None:
+                mg._csv_file.close()
+                mg._csv_file, mg._csv_writer = None, None
+        if self._sw is not None:
+            self._sw.close()
+
 
 class LogAndDumpCtx:
     def __init__(self, logger, step, ty):
@@ -179,5 +193,10 @@ class LogAndDumpCtx:
     def __call__(self, key, value):
         self._logger.log(f'{self._ty}/{key}', value, self._step)
 
-    def __exit__(self, *args):
+    def __exit__(self, exc_type, *args):
+        if exc_type is not None:
+            # never dump a partial row: the CSV freezes its columns at the first row it writes
+            mg = self._logger._train_mg if self._ty == 'train' else self._logger._eval_mg
+            mg._meters.clear()
+            return False
         self._logger.dump(self._step, self._ty)

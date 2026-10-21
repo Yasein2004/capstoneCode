@@ -46,9 +46,12 @@ class CurvePlotter:
                                   ylabel="episode_reward", percent=False,
                                   cumsum=False,  # True = running sum over training
                                   enabled=True),
-        "success_rate": dict(file="eval.csv", column="episode_reward",
+        "success_rate": dict(file="eval.csv", column="success_rate",
                              ylabel="Success Rate", percent=True,
-                             cumsum=False, enabled=False),  # not connected yet
+                             cumsum=False, enabled=False),
+        "ripe_fruits_picked": dict(file="eval.csv", column="ripe_fruits_picked",
+                                   ylabel="Ripe fruits picked (eval)", percent=False,
+                                   cumsum=False, enabled=False),
     }
 
     def __init__(self, runs, title="", out_dir=".", xcol="frame", x_scale=1.0,
@@ -128,7 +131,9 @@ class CurvePlotter:
 
     def _aggregate(self, curves):
         xmax = self.xmax or min(x.max() for x, _ in curves)
-        grid = np.linspace(0, xmax, self.points)
+        # start where every seed has data: np.interp would extend the first value back to frame 0
+        xmin = min(max(x.min() for x, _ in curves), xmax)
+        grid = np.linspace(xmin, xmax, self.points)
         Y = np.stack([np.interp(grid, x, y) for x, y in curves])  # seeds x points
         if self.smooth > 1:
             Y = pd.DataFrame(Y.T).rolling(self.smooth, min_periods=1).mean().to_numpy().T

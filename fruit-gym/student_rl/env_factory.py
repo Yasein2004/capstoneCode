@@ -8,13 +8,6 @@ from typing import Any, Mapping
 
 import gymnasium as gym
 import numpy as np
-import sys
-
-
-sys.path.append(r"C:\Users\ACER\Desktop\f_2\fruit-gym")
-
-
-##import fruit_gym
 
 import fruit_gym  # noqa: F401  # Registers the Fruit Gym environments.
 

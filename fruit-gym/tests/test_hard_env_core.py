@@ -151,7 +151,16 @@ def test_one_renderer_handles_two_cameras_and_close_is_idempotent(render_mode, e
             assert rendered.dtype == (np.uint8 if render_mode == "rgb_array" else np.float32)
             assert np.all(np.isfinite(rendered))
             env.reset(seed=1)
-            assert env.unwrapped.mujoco_renderer is not renderer
+            # The renderer (and its OpenGL context) is intentionally reused across
+            # resets; only its model/data pointers and GPU assets are refreshed.
+            state = env.unwrapped
+            assert state.mujoco_renderer is renderer
+            assert renderer.model is state.model
+            assert renderer.data is state.data
+            assert renderer._viewers
+            for viewer in renderer._viewers.values():
+                assert viewer.model is state.model
+                assert viewer.data is state.data
     finally:
         env.close()
         env.close()

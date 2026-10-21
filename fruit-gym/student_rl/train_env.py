@@ -1,0 +1,179 @@
+"""Training-side environment factory: one or two wrist cameras plus the 18-d arm state.
+
+``make_env`` (env_factory.py) is the stable student interface and always gives one
+camera. This module bypasses it so the agent can see both wrist cameras. The student
+guide allows that as long as every raw environment setting is recorded, so
+``TrainEnvConfig.env_kwargs()`` returns the exact ``gym.make`` arguments; the trainer
+stores them in the run directory and in every checkpoint.
+
+Observation: {"images": {camera: (H, W, 3) uint8}, "state": (18,) float32}.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+import gymnasium as gym
+import numpy as np
+
+from .env_factory import ENV_ID, STATE_KEYS, STATE_SIZE, _InitialSeed
+
+CAMERAS = ("wrist1", "wrist2")
+REWARD_MODES = ("dense", "potential")
+
+
+@dataclass(frozen=True)
+class TrainEnvConfig:
+    seed: int = 17
+    episode_limit: int = 1000
+    cameras: tuple[str, ...] = CAMERAS
+    resolution: int = 84
+    randomize_domain: bool = False
+    # "potential": potential-based shaping (fruit_gym reward.py, use_potential_rewards=True).
+    # "dense": the default environment reward that student_rl.evaluate reports.
+    reward_mode: str = "potential"
+    reward_scales: dict[str, float] = field(default_factory=dict)
+    physics_dt: float = 0.001
+
+    def __post_init__(self) -> None:
+        cams = tuple(self.cameras)
+        object.__setattr__(self, "cameras", cams)
+        if not cams or len(set(cams)) != len(cams) or not set(cams) <= set(CAMERAS):
+            raise ValueError(f"cameras must be a non-empty subset of {CAMERAS}, got {cams}")
+        if self.reward_mode not in REWARD_MODES:
+            raise ValueError(f"reward_mode must be one of {REWARD_MODES}")
+        if self.episode_limit <= 0 or self.resolution <= 0 or self.seed < 0:
+            raise ValueError("seed must be >= 0, episode_limit and resolution > 0")
+
+    def env_kwargs(self) -> dict[str, Any]:
+        """Exact keyword arguments passed to gym.make (recorded with every run)."""
+        kwargs: dict[str, Any] = dict(
+            max_episode_steps=int(self.episode_limit),
+            image_obs=True,
+            cameras=list(self.cameras),
+            width=int(self.resolution),
+            height=int(self.resolution),
+            ee_dof=4,
+            reward_type="dense",
+            randomize_domain=bool(self.randomize_domain),
+            include_privileged_obs=False,
+            gripper_pause=False,
+            discrete_gripper=True,
+            render_mode="rgb_array",
+            use_potential_rewards=self.reward_mode == "potential",
+            physics_dt=float(self.physics_dt),
+        )
+        if self.reward_scales:
+            kwargs["reward_scales"] = {k: float(v) for k, v in self.reward_scales.items()}
+        return kwargs
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["cameras"] = list(self.cameras)
+        return d
+
+
+class MultiCameraStateObservation(gym.ObservationWrapper):
+    """Expose the requested cameras by name plus the fixed-order 18-element state vector."""
+
+    def __init__(self, env: gym.Env, cameras: tuple[str, ...]):
+        super().__init__(env)
+        self.cameras = tuple(cameras)
+        image_spaces = env.observation_space["images"]
+        self.observation_space = gym.spaces.Dict(
+            {
+                "images": gym.spaces.Dict(
+                    {c: gym.spaces.Box(0, 255, image_spaces[c].shape, np.uint8) for c in self.cameras}
+                ),
+                "state": gym.spaces.Box(-np.inf, np.inf, (STATE_SIZE,), np.float32),
+            }
+        )
+
+    def observation(self, observation):
+        # Index by camera name: gymnasium Dict spaces sort their keys.
+        images = {c: np.ascontiguousarray(observation["images"][c], dtype=np.uint8) for c in self.cameras}
+        state = np.concatenate(
+            [np.asarray(observation["state"][k], dtype=np.float32).reshape(-1) for k in STATE_KEYS]
+        )
+        if state.shape != (STATE_SIZE,):
+            raise ValueError(f"state has shape {state.shape}; expected ({STATE_SIZE},)")
+        return {"images": images, "state": state}
+
+
+def environment_fingerprint(env: gym.Env) -> dict[str, Any]:
+    """Effective raw-environment values, library versions and git state, recorded with each run.
+
+    The guide asks experiments that bypass make_env to record all raw values; the constructor
+    defaults that are not passed explicitly (control rate, action scales, reward configuration,
+    settling, domain-randomisation YAML) are read back from the environment here.
+    """
+    import hashlib
+    import importlib.metadata as md
+    import subprocess
+    from dataclasses import asdict as dc_asdict
+    from pathlib import Path
+
+    u = env.unwrapped
+    info: dict[str, Any] = {}
+    for name in ("_control_dt", "_physics_dt", "_n_substeps", "_base_pos_scale", "_base_rot_scale",
+                 "_reset_settle_steps", "_settle_extra_s", "_settle_v_tol", "ee_dof", "width", "height",
+                 "randomize_domain", "cameras", "discrete_gripper", "gripper_pause"):
+        if hasattr(u, name):
+            value = getattr(u, name)
+            info[name.lstrip("_")] = list(value) if isinstance(value, (list, tuple)) else value
+    reward_cfg = getattr(u, "reward_cfg", None)
+    if reward_cfg is not None:
+        info["reward_config"] = dc_asdict(reward_cfg)
+        info["reward_scales_effective"] = reward_cfg.scales()
+    if isinstance(getattr(u, "cfg", None), dict):  # the domain-randomisation YAML the env loaded
+        blob = json.dumps(u.cfg, sort_keys=True, default=str).encode()
+        info["randomisation_config_sha256"] = hashlib.sha256(blob).hexdigest()
+    versions = {}
+    for dist in ("fruit_gym", "mujoco", "gymnasium", "numpy", "torch"):
+        try:
+            versions[dist] = md.version(dist)
+        except md.PackageNotFoundError:
+            pass
+    info["versions"] = versions
+    root = Path(__file__).resolve().parents[2]
+    try:
+        run = lambda *a: subprocess.run(["git", *a], cwd=root, capture_output=True, timeout=20).stdout  # noqa: E731
+        info["git_commit"] = run("rev-parse", "HEAD").decode().strip()
+        diff = run("diff", "HEAD", "--", "fruit-gym", "DrM")
+        # new files are not in `git diff`: hash the untracked, non-ignored source files too
+        untracked = sorted(run("ls-files", "--others", "--exclude-standard", "--", "fruit-gym", "DrM").decode().split())
+        digest = hashlib.sha256(diff)
+        for rel in untracked:
+            path = root / rel
+            if path.suffix in (".py", ".xml", ".yaml", ".yml") and path.is_file():
+                digest.update(rel.encode() + b"\0" + path.read_bytes())
+        info["git_dirty"] = bool(diff or untracked)
+        info["git_worktree_sha256"] = digest.hexdigest() if (diff or untracked) else None
+        info["git_untracked_files"] = len(untracked)
+    except Exception:  # noqa: BLE001 - git is optional
+        info["git_commit"] = None
+    return json_safe(info)
+
+
+def json_safe(value):
+    """Plain JSON types only (numpy scalars and arrays converted)."""
+    if isinstance(value, dict):
+        return {str(k): json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_safe(v) for v in value]
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    return value
+
+
+def make_train_env(config: TrainEnvConfig) -> gym.Env:
+    env = gym.make(ENV_ID, **config.env_kwargs())
+    env = MultiCameraStateObservation(env, config.cameras)
+    env = _InitialSeed(env, seed=int(config.seed))
+    env = gym.wrappers.RecordEpisodeStatistics(env)
+    env.action_space.seed(int(config.seed))
+    return env

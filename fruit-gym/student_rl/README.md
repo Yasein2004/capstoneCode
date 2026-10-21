@@ -96,3 +96,27 @@ Evaluate a student module and checkpoint with:
 Use `--stochastic` when sampling from a stochastic policy and `--randomize-domain` when evaluating seeded randomized scenes. Episode `i` resets with `seed + i`. The evaluator prints one JSON record per episode and a final summary containing returns, lengths, success, and ripe/unripe fruit counts.
 
 Run `python -m student_rl.evaluate --help` for the complete command reference. Generated artifacts belong in `student_rl/runs/`, `student_rl/checkpoints/`, or `student_rl/videos/`; these directories are ignored by Git.
+
+## Training the DrM agent (`train_fruitgym.py`)
+
+`train_fruitgym.py` trains a DrM agent (`DrM/agents/drm_mv.py`) that sees both wrist cameras and the 18-d arm state. Two cameras bypass `make_env` through `student_rl/train_env.py`; every raw environment argument is recorded in the run directory (`env_kwargs.json`) and in each checkpoint, as the guide requires for experiments outside the stable interface. Use `--cameras wrist1` for an in-contract single-camera agent.
+
+Run from the repository root with the training venv. Import order matters on Optimus laptops: a process that creates its OpenGL context without CUDA loaded renders on the integrated GPU (~90x slower); the scripts below import `torch` first, and setting `python.exe` to "High performance" in Windows graphics settings fixes it for every process.
+
+```bash
+.venv311/Scripts/python fruit-gym/student_rl/train_fruitgym.py --smoke                       # end-to-end check, a few minutes
+.venv311/Scripts/python fruit-gym/student_rl/train_fruitgym.py                               # stage 1: fixed scene, 200k steps
+.venv311/Scripts/python fruit-gym/student_rl/train_fruitgym.py --resume fruit-gym/student_rl/runs/<run> --frames 400000 --randomize-domain   # stage 2
+.venv311/Scripts/tensorboard --logdir fruit-gym/student_rl/runs
+```
+
+Each run writes `config.json`, `env_kwargs.json`, `env_fingerprint.json` (effective constructor values, library versions, git commit and diff hash), `train.csv`, `eval.csv`, `tb/`, `buffer/` (replay episodes, kept so `--resume` works; delete when no longer needed), `checkpoint.pt` (every 10k steps, at the end and on Ctrl+C) and `best.pt` (best evaluation: success rate, then ripe fruits picked, then return) to `student_rl/runs/<timestamp>_<cameras>_seed<seed>/`. `train.csv` has one row per episode with `ripe_fruits_picked`, `success`, the per-term reward sums and timing (`env_ms`, `update_ms`); `eval.csv` has one row per evaluation.
+
+Training uses the potential-based reward (`reward_mode="potential"`), and the in-run evaluations in `eval.csv` use that training reward; the evaluators (`student_rl.evaluate`, `student_rl.evaluate_multicam`) report the default dense reward. Compare runs by `success_rate` and `ripe_fruits_picked`. A `--resume` continues from the configuration stored in the checkpoint; when it changes the evaluation protocol (e.g. `--randomize-domain`), the previous `best.pt` is kept as `best_before_step<N>.pt` and a new best is tracked. Evaluate a checkpoint:
+
+```bash
+.venv311/Scripts/python -m student_rl.evaluate_multicam --agent student_rl.algorithms.drm_agent --checkpoint fruit-gym/student_rl/runs/<run>/best.pt --episodes 10
+.venv311/Scripts/python -m student_rl.evaluate --agent student_rl.algorithms.drm_agent --checkpoint <single-camera run>/best.pt --camera wrist1 --episodes 10
+```
+
+The official evaluator gives the plug-in one unnamed image, so the plug-in cannot see which `--camera` was chosen: always pass the camera the checkpoint was trained on. It refuses a non-`wrist1` checkpoint unless `DRM_AGENT_CAMERA` names that camera, refuses two-camera checkpoints, and refuses checkpoints trained with a non-default `--physics-dt`; `evaluate_multicam` reads the cameras and `physics_dt` from the checkpoint.

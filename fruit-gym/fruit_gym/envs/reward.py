@@ -13,20 +13,33 @@ class RewardConfig:
 
     def scales(self) -> dict:
         if self.use_potential_rewards:
+            # Potential mode (used for training).  r_red / r_alignment / r_in_box are
+            # potential-based shaping terms F = gamma * Phi(s') - Phi(s) in metres, so
+            # the 100x scale turns one full-speed step towards a stem (~pos_scale =
+            # 4.5 mm) into ~+0.45.
+            # * r_energy / r_smooth 0.05 (was 0.5): a full-speed action has norm up to
+            #   sqrt(3) (ee_dof=3) - sqrt(6), so at 0.5 the action penalty (~0.9-1.2
+            #   per step) cancelled the shaping reward for approaching at full speed.
+            #   At 0.05 it still discourages jitter but no longer dominates.
+            # * r_alive 0.05: small per-step cost (r_alive is -1 per step) that rewards
+            #   finishing sooner without swamping the shaping.
+            # * r_grasp 10 / r_attempt_close 1: a real pick must be worth much more
+            #   than a close attempt; the attempt bonus is now paid once per close
+            #   command (see compute_reward), not on every "closing" step.
             d = {
-                "r_grasp": 8.0,
+                "r_grasp": 10.0,
                 "r_red": 100.0,
                 "r_alignment": 100.0,
                 "r_in_box": 1.0,
                 "r_green_in_box_penalty": 1.0,
                 "r_col": 1.0,
                 "r_dist": 1.0,
-                "r_attempt_close": 2.0,
+                "r_attempt_close": 1.0,
                 "r_bad_grasp": 2.0,
-                "r_energy": 0.5,
-                "r_smooth": 0.5,
+                "r_energy": 0.05,
+                "r_smooth": 0.05,
                 "r_gripper": 0.0,
-                "r_alive": 0.0,
+                "r_alive": 0.05,
             }
         else:
             d = {
@@ -84,6 +97,20 @@ def _is_point_in_gripper_box(env, point_world: np.ndarray) -> bool:
     in_w = (-box_width/2) <= local[1] <= (box_width/2)
     in_d = (-BOX_DEPTH/2) <= local[2] <= (BOX_DEPTH/2)
     return bool(in_h and in_w and in_d)
+
+def collision_from_contacts(touched_fruit_geoms, held_fruit_ids, fruit_instances) -> bool:
+    """True if a finger touches a berry other than the ones being picked.
+
+    touched_fruit_geoms: fruit-side geom ids of finger contacts that are not stems or allowed parts.
+    held_fruit_ids: fruit grasped by their stem now, or credited and pending removal.
+    """
+    exempt = set()
+    for fid in held_fruit_ids:
+        inst = fruit_instances.get(int(fid))
+        if inst is not None and getattr(inst, "fruit_geoms", None):
+            exempt.update(int(g) for g in inst.fruit_geoms)
+    return any(int(g) not in exempt for g in touched_fruit_geoms)
+
 
 def _is_allowed_nonstem_contact(name: str) -> bool:
     """
@@ -208,7 +235,7 @@ def _compute_privileged_info(env) -> dict:
     right_red_stem_contacts = set()
     left_green_stem_contacts = set()
     right_green_stem_contacts = set()
-    collision = False
+    touched_fruit_geoms = []
 
     for i in range(env.data.ncon):
         c = env.data.contact[i]
@@ -225,7 +252,8 @@ def _compute_privileged_info(env) -> dict:
             g1_ok = _is_allowed_nonstem_contact(name1) or g1 in stem_to_fruit
             g2_ok = _is_allowed_nonstem_contact(name2) or g2 in stem_to_fruit
             if not (g1_ok and g2_ok):
-                collision = True
+                # the fruit-side geom; decided after the loop, once the held fruit is known
+                touched_fruit_geoms.append(int(g2 if "finger" in name1 else g1))
 
         # Grasp detection: finger vs stem
         # LEFT finger
@@ -256,6 +284,13 @@ def _compute_privileged_info(env) -> dict:
 
     good_grasp = len(common_red_stems) == 1
     bad_grasp = len(common_green_stems) > 0
+
+    # A ripe fruit held by its stem (or credited and waiting for removal) hangs against the
+    # fingers; touching *that* berry is part of picking it, not a collision.
+    held = set(common_red_stems)
+    held.update(getattr(env, "_grasped_pending", None) or ())
+    held.update((getattr(env, "_pending_removals", None) or {}).keys())
+    collision = collision_from_contacts(touched_fruit_geoms, held, getattr(env, "fruit_instances", {}))
 
     info["left_finger_contacts"] = left_contacts
     info["right_finger_contacts"] = right_contacts
@@ -301,6 +336,54 @@ def _phi_inbox(priv: dict) -> float:
     return 1.0 if (priv["red_stems_in_box_count"] == 1 and priv["green_stems_in_box_count"] == 0) else 0.0
 
 
+_POTENTIAL_TERMS = (
+    ("r_red", _phi_red, "_prev_phi_red"),
+    ("r_alignment", _phi_align, "_prev_phi_align"),
+    ("r_in_box", _phi_inbox, "_prev_phi_inbox"),
+)
+
+
+def init_potentials(env, priv: dict | None = None) -> None:
+    """Set the shaping potentials to those of the current (initial) state.
+
+    Called at the end of a successful reset so that the first step's shaping term is
+    gamma * Phi(s1) - Phi(s0) rather than gamma * Phi(s1) - 0.  When no ripe fruit
+    remain, min_red_dist and radial_dist are 0 and no stem can be in the box, so
+    Phi = 0; together with rebase_potentials_after_removal the episode's shaping
+    telescopes to gamma^T * 0 - Phi(s0) at success.
+    """
+    if priv is None:
+        priv = _compute_privileged_info(env)
+    for _, phi, attr in _POTENTIAL_TERMS:
+        setattr(env, attr, phi(priv))
+
+
+def rebase_potentials_after_removal(env, info: dict) -> float:
+    """Re-evaluate the shaping potentials after fruit were removed in this step.
+
+    compute_reward runs before env.step applies the removals that are due, so the
+    shaping it paid and the potentials it stored use Phi of the pre-removal fruit set,
+    which the returned state no longer contains.  Replace gamma * Phi_pre(s_t) by
+    gamma * Phi(s_t) in the shaping terms of `info` and store Phi(s_t).  When the last
+    ripe fruit has been removed Phi(s_t) = 0, so the shaping telescopes to
+    gamma^T * 0 - Phi(s_0) at success.  Returns the change of the total reward
+    (0 outside potential mode).
+    """
+    cfg = getattr(env, "reward_cfg", None)
+    if cfg is None or not cfg.use_potential_rewards:
+        return 0.0
+    scales = cfg.scales()
+    priv = _compute_privileged_info(env)
+    total = 0.0
+    for key, phi, attr in _POTENTIAL_TERMS:
+        new = phi(priv)
+        delta = cfg.shaping_gamma * (new - getattr(env, attr, 0.0)) * scales[key]
+        info[key] = info[key] + delta
+        total += delta
+        setattr(env, attr, new)
+    return float(total)
+
+
 
 # -----------------------
 # Main reward
@@ -333,7 +416,10 @@ def compute_reward(env, action: np.ndarray) -> tuple[float, dict]:
 
     r_green_in_box_penalty = -1.0 if priv["green_stems_in_box_count"] > 0 else 0.0
     r_col = -1.0 if priv["collision_detected"] else 0.0
-    r_dist = -np.tanh(5.0 * priv["total_displacement"])
+    # Mean displacement of the remaining fruit from their reset snapshot, so the
+    # penalty does not grow with the number of fruit in the scene.
+    n_fruit = len(getattr(env, "red_blocks", []) or []) + len(getattr(env, "green_blocks", []) or [])
+    r_dist = -np.tanh(20.0 * priv["total_displacement"] / max(1, n_fruit))
 
     r_energy = -np.linalg.norm(action[:-1])
     r_smooth = -np.linalg.norm(action[:-1] - getattr(env, "prev_action", np.zeros_like(action))[:-1])
@@ -343,10 +429,18 @@ def compute_reward(env, action: np.ndarray) -> tuple[float, dict]:
         np.array_equal(getattr(env, "gripper_vec"), env.gripper_dict["opening"])
     ) else 0.0
 
+    # Bonus for issuing a close command near a ripe stem.  Paid only on the step the
+    # command is issued (gripper_state 0 -> 1; env.step updates prev_gripper_state
+    # after compute_reward).  It used to be paid on every step the gripper_vec read
+    # "closing" (12 steps per close because of the 0.6 s gripper lock-out), which
+    # made open/close cycling near a stem worth more than an actual pick.
     r_attempt_close = 0.0
-    if np.array_equal(getattr(env, "gripper_vec"), env.gripper_dict["closing"]):
-        if priv["min_red_dist"] < 0.03:
-            r_attempt_close = 1.0
+    close_issued = (
+        getattr(env, "gripper_state", 0) == 1
+        and getattr(env, "prev_gripper_state", 0) == 0
+    )
+    if close_issued and priv["min_red_dist"] < 0.03:
+        r_attempt_close = 1.0
 
     # Grasp logic
     r_grasp = 0.0
