@@ -12,7 +12,38 @@ class RewardConfig:
     reward_scales: dict | None = None
 
     def scales(self) -> dict:
-        if self.use_potential_rewards:
+        if self.reward_type in ("staged", "hybrid"):
+            # Staged mode: every step costs r_alive per ripe fruit still to pick, and
+            # progress towards the nearest one refunds up to 80% of one fruit's cost.
+            # A pick therefore always raises the per-step reward, and finishing (value 0)
+            # beats any way of waiting.  See _staged_terms.
+            # * refund (r_red + r_alignment + r_in_box = 0.2) + worst contact cost
+            #   (r_col + r_dist + r_green_in_box_penalty = 0.045) < r_alive = 0.25: a pick
+            #   raises the per-step reward even if contact is at its worst afterwards.
+            # * worst contact cost / (1 - gamma) = 4.5 < r_grasp: contact cannot cancel a pick.
+            # * r_bad_grasp 0.15: clamping an unripe stem scores below doing nothing.
+            d = {
+                "r_grasp": 25.0,
+                "r_red": 0.125,
+                "r_alignment": 0.0375,
+                "r_in_box": 0.0375,
+                "r_green_in_box_penalty": 0.005,
+                "r_col": 0.02,
+                "r_dist": 0.02,
+                "r_attempt_close": 2.0,
+                "r_bad_grasp": 0.15,
+                "r_energy": 0.01,
+                "r_smooth": 0.01,
+                "r_gripper": 0.0,
+                "r_alive": 0.25,
+            }
+            if self.reward_type == "hybrid":
+                # Hybrid mode: staged plus progress shaping r_shaping = Phi(s') - Phi(s) in
+                # metres (see _hybrid_phi).  At 100 per metre one full-speed step towards a
+                # stem pays ~0.2-0.3, as in potential mode, against ~0.0006 from staged's
+                # reach refund, which was too weak for DrM to ever awaken.
+                d["r_shaping"] = 100.0
+        elif self.use_potential_rewards:
             # Potential mode (used for training).  r_red / r_alignment / r_in_box are
             # potential-based shaping terms F = gamma * Phi(s') - Phi(s) in metres, so
             # the 100x scale turns one full-speed step towards a stem (~pos_scale =
@@ -295,6 +326,8 @@ def _compute_privileged_info(env) -> dict:
     info["left_finger_contacts"] = left_contacts
     info["right_finger_contacts"] = right_contacts
     info["collision_detected"] = collision
+    info["touched_fruit_geoms"] = tuple(touched_fruit_geoms)
+    info["held_fruit_ids"] = tuple(sorted(int(f) for f in held))
     info["good_grasp"] = good_grasp
     info["bad_grasp"] = bad_grasp
     if good_grasp:
@@ -384,6 +417,157 @@ def rebase_potentials_after_removal(env, info: dict) -> float:
     return float(total)
 
 
+# -----------------------
+# Staged reward
+# -----------------------
+
+_STAGED_SOFTMIN_TAU = 0.02      # m, width of the soft nearest-stem weighting
+_STAGED_REACH_K = 2.5           # 1/m, keeps a usable slope out to the workspace edge
+_STAGED_ALIGN_WIDTH = 0.02      # m, lateral error at which alignment credit falls off
+_STAGED_ALIGN_GATE = 0.06       # m, alignment only counts this close to a stem
+_STAGED_DISP_TOL = 0.025        # m, per-fruit motion that is free (a clean pick moves ~0.02)
+_STAGED_DISP_WIDTH = 0.05       # m, summed excess motion at which the penalty saturates
+_STAGED_TARGET_GRACE = 20       # steps of target-berry contact that are free, per target
+_STAGED_CREDIT_GATE = 0.05      # m, berry motion past which compute_reward gives no grasp credit
+_HYBRID_PICK_M = 0.5            # m of progress credited per pick (more than any stem-to-stem gap)
+
+
+def reset_staged_state(env) -> None:
+    """Clear the per-fruit bookkeeping of the staged and hybrid modes at the start of an episode."""
+    env._staged_target_contact_steps = {}
+    env._staged_close_paid = set()
+    env._hybrid_stem_rest = {}
+    env._hybrid_prev_phi = 0.0
+
+
+def _softmin_weights(dist: np.ndarray) -> np.ndarray:
+    """Weights that select the nearest stem but change continuously when the nearest changes."""
+    weights = np.exp(-(dist - dist.min()) / _STAGED_SOFTMIN_TAU)
+    return weights / weights.sum()
+
+
+def _active_ripe_ids(env) -> list:
+    """Ripe fruit still to be picked: credited fruit awaiting removal no longer count."""
+    credited = getattr(env, "_grasped_pending", None) or ()
+    return [rid for rid in getattr(env, "red_blocks", []) if rid not in credited]
+
+
+def _staged_progress(env, priv: dict, active: list) -> tuple[float, float, int | None, int | None]:
+    """Reach and alignment towards the softly nearest active stem, the creditable fruit
+    in the gripper box (or None), and the nearest active fruit (or None).
+
+    The soft weighting keeps the signal continuous when the nearest stem changes; the
+    hard nearest-stem alignment of potential mode jumped by ~0.1 m on those crossings.
+    """
+    ids, stems = [], []
+    for rid in active:
+        pos = _stem_pos(env, rid)
+        if pos is not None:
+            ids.append(rid)
+            stems.append(pos)
+    if not ids:
+        return 0.0, 0.0, None, None
+
+    tcp = env.data.site("long_pinch").xpos
+    gripper_y = env.data.site("pinch").xmat.reshape(3, 3)[:, 1]
+    vec = np.asarray(stems) - tcp
+    dist = np.linalg.norm(vec, axis=1)
+    radial = np.abs(vec @ gripper_y)
+    weights = _softmin_weights(dist)
+    d = float(weights @ dist)
+    rho = float(weights @ radial)
+
+    reach = 1.0 - np.tanh(_STAGED_REACH_K * d)
+    align = (1.0 - np.tanh(rho / _STAGED_ALIGN_WIDTH)) * (1.0 - np.tanh(d / _STAGED_ALIGN_GATE))
+
+    # In-box credit needs a stem that could actually be credited if the fingers closed now.
+    in_box = [rid for rid, s in zip(ids, stems) if _is_point_in_gripper_box(env, s)]
+    box_fruit = None
+    if len(in_box) == 1 and priv["green_stems_in_box_count"] == 0:
+        cur, init = _fruit_rep_pos(env, in_box[0]), env.red_positions.get(in_box[0])
+        if cur is not None and init is not None and np.linalg.norm(cur - init) < _STAGED_CREDIT_GATE:
+            box_fruit = in_box[0]
+    return float(reach), float(align), box_fruit, ids[int(np.argmin(dist))]
+
+
+def _staged_displacement(env, target) -> float:
+    """Bounded penalty for moving fruit other than the target beyond a small tolerance."""
+    red_ids, green_ids, _, rep_geom = _fruit_maps(env)
+    credited = getattr(env, "_grasped_pending", None) or ()
+    others = [(f, env.red_positions) for f in red_ids if f != target and f not in credited]
+    others += [(f, env.green_positions) for f in green_ids]
+    excess = 0.0
+    for fid, reference in others:
+        cur, init = _rep_pos(env, fid, rep_geom), reference.get(fid)
+        if cur is not None and init is not None:
+            excess += max(0.0, float(np.linalg.norm(cur - init)) - _STAGED_DISP_TOL)
+    return -float(np.tanh(excess / _STAGED_DISP_WIDTH))
+
+
+def _staged_terms(env, priv: dict, close_issued: bool) -> dict:
+    """Unscaled staged terms for this step, after any grasp credit has been applied."""
+    active = _active_ripe_ids(env)
+    reach, align, box_fruit, target = _staged_progress(env, priv, active)
+
+    # A few steps of touching the berry being approached are part of reaching its stem.
+    r_col = -1.0 if priv["collision_detected"] else 0.0
+    if r_col and target is not None:
+        held_or_target = set(priv["held_fruit_ids"]) | {target}
+        only_target = not collision_from_contacts(
+            priv["touched_fruit_geoms"], held_or_target, getattr(env, "fruit_instances", {})
+        )
+        used = env._staged_target_contact_steps.get(target, 0)
+        if only_target and used < _STAGED_TARGET_GRACE:
+            env._staged_target_contact_steps[target] = used + 1
+            r_col = 0.0
+
+    r_dist = _staged_displacement(env, target)
+    r_green = -1.0 if priv["green_stems_in_box_count"] > 0 else 0.0
+
+    # One close bonus per fruit, and only with its stem actually between the fingers.
+    r_attempt_close = 0.0
+    if close_issued and box_fruit is not None and box_fruit not in env._staged_close_paid:
+        env._staged_close_paid.add(box_fruit)
+        r_attempt_close = 1.0
+
+    return {
+        "r_red": reach,
+        "r_alignment": align,
+        "r_in_box": float(box_fruit is not None),
+        "r_alive": -float(len(active)),
+        "r_col": r_col,
+        "r_dist": r_dist,
+        "r_green_in_box_penalty": r_green,
+        "r_attempt_close": r_attempt_close,
+    }
+
+
+def _hybrid_phi(env) -> float:
+    """Progress potential in metres: _HYBRID_PICK_M per credited pick, minus the soft-min
+    distance from the TCP to the rest positions of the ripe stems still to pick.
+
+    Rest positions are taken at reset, so dragging the plant towards the gripper earns
+    nothing.  A pick raises Phi whenever the next stem is closer than _HYBRID_PICK_M to the
+    picked one, which holds for stems on one plant.
+    """
+    rest = getattr(env, "_hybrid_stem_rest", {})
+    stems = [rest[rid] for rid in _active_ripe_ids(env) if rid in rest]
+    d = 0.0
+    if stems:
+        dist = np.linalg.norm(np.asarray(stems) - env.data.site("long_pinch").xpos, axis=1)
+        d = float(_softmin_weights(dist) @ dist)
+    return _HYBRID_PICK_M * getattr(env, "_ripe_fruits_picked", 0) - d
+
+
+def init_hybrid_state(env) -> None:
+    """Record the ripe stems' rest positions and the initial potential, after a reset."""
+    env._hybrid_stem_rest = {}
+    for rid in getattr(env, "red_blocks", []):
+        pos = _stem_pos(env, rid)
+        if pos is not None:
+            env._hybrid_stem_rest[rid] = pos
+    env._hybrid_prev_phi = _hybrid_phi(env)
+
 
 # -----------------------
 # Main reward
@@ -408,6 +592,8 @@ def compute_reward(env, action: np.ndarray) -> tuple[float, dict]:
         env._prev_phi_red = phi_red_now
         env._prev_phi_align = phi_align_now
         env._prev_phi_inbox = phi_inbox_now
+    elif cfg.reward_type in ("staged", "hybrid"):
+        r_red = r_alignment = r_in_box = 0.0  # set by _staged_terms after the grasp logic
     else:
         d = priv["min_red_dist"]
         r_red = -np.tanh(20.0 * d) if np.isfinite(d) else 0.0
@@ -475,6 +661,26 @@ def compute_reward(env, action: np.ndarray) -> tuple[float, dict]:
 
     r_alive = -1.0
 
+    if cfg.reward_type in ("staged", "hybrid"):
+        staged = _staged_terms(env, priv, close_issued)
+        r_red = staged["r_red"]
+        r_alignment = staged["r_alignment"]
+        r_in_box = staged["r_in_box"]
+        r_alive = staged["r_alive"]
+        r_col = staged["r_col"]
+        r_dist = staged["r_dist"]
+        r_green_in_box_penalty = staged["r_green_in_box_penalty"]
+        r_attempt_close = staged["r_attempt_close"]
+
+    if cfg.reward_type == "hybrid":
+        # Moving other fruit out of place forfeits the progress refund (r_dist is the
+        # unscaled displacement term in [-1, 0]), so pushing into the plant no longer pays.
+        keep = 1.0 + r_dist
+        r_red, r_alignment, r_in_box = r_red * keep, r_alignment * keep, r_in_box * keep
+        phi = _hybrid_phi(env)
+        r_shaping = phi - getattr(env, "_hybrid_prev_phi", phi)
+        env._hybrid_prev_phi = phi
+
     rewards = {
         "r_grasp": r_grasp,
         "r_red": r_red,
@@ -490,6 +696,8 @@ def compute_reward(env, action: np.ndarray) -> tuple[float, dict]:
         "r_gripper": r_gripper,
         "r_alive": r_alive,
     }
+    if cfg.reward_type == "hybrid":
+        rewards["r_shaping"] = r_shaping
     rewards = {k: v * scales[k] for k, v in rewards.items()}
     reward = float(np.clip(sum(rewards.values()), -1e4, 1e4))
     success = (len(getattr(env, "red_blocks", [])) == 0)

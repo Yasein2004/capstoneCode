@@ -36,8 +36,10 @@ from .reward import (
     compute_reward,
     RewardConfig,
     get_privileged_info,
+    init_hybrid_state,
     init_potentials,
     rebase_potentials_after_removal,
+    reset_staged_state,
 )
 from .mujoco_utils import snapshot_pending_removals, tick_removal_timers
 import os
@@ -141,6 +143,8 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
         self._base_pos_scale = pos_scale  # for DR scaling
         self._base_rot_scale = rot_scale  # for DR scaling
         self.cameras = list(cameras)
+        if reward_type in ("staged", "hybrid") and use_potential_rewards:
+            raise ValueError(f"reward_type={reward_type!r} cannot be combined with use_potential_rewards=True")
         self.reward_type = reward_type
         self.gripper_pause = gripper_pause
         self.discrete_gripper = discrete_gripper
@@ -543,6 +547,7 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
         self._prev_phi_red = 0.0
         self._prev_phi_align = 0.0
         self._prev_phi_inbox = 0.0
+        reset_staged_state(self)
         self.current_privileged_info = None
 
     def _init_state(self) -> None:
@@ -803,6 +808,8 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
                 # Start the shaping from the potentials of the actual initial state;
                 # starting from 0 put a spurious -Phi(s0) term on the first step.
                 init_potentials(self, priv)
+            if self.reward_cfg.reward_type == "hybrid":
+                init_hybrid_state(self)  # stem rest positions of the settled scene
             if self.include_privileged_obs:
                 self.current_privileged_info = priv
             self._last_reset_stats["attempts"] = attempt

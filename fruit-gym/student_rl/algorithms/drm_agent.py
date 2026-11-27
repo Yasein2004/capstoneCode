@@ -12,12 +12,13 @@ Two-camera checkpoints need both images, which only the student-side evaluator p
 """
 
 from __future__ import annotations
-
+import sys
 import os
 import warnings
 
 import numpy as np
 import torch  # imported before the evaluator's first env.reset, so MuJoCo renders on the NVIDIA GPU
+sys.path.append(r'C:\Users\ACER\Desktop\f_2\fruit-gym')
 
 from student_rl.checkpointing import default_device, load_for_inference
 from student_rl.drm_adapter import observation_to_arrays

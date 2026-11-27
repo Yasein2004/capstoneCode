@@ -21,7 +21,7 @@ import numpy as np
 from .env_factory import ENV_ID, STATE_KEYS, STATE_SIZE, _InitialSeed
 
 CAMERAS = ("wrist1", "wrist2")
-REWARD_MODES = ("dense", "potential")
+REWARD_MODES = ("dense", "potential", "staged", "hybrid")
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,8 @@ class TrainEnvConfig:
     randomize_domain: bool = False
     # "potential": potential-based shaping (fruit_gym reward.py, use_potential_rewards=True).
     # "dense": the default environment reward that student_rl.evaluate reports.
+    # "staged": per-fruit step cost with progress refunds (fruit_gym reward.py, _staged_terms).
+    # "hybrid": staged plus progress shaping towards the stems (fruit_gym reward.py, _hybrid_phi).
     reward_mode: str = "potential"
     reward_scales: dict[str, float] = field(default_factory=dict)
     physics_dt: float = 0.001
@@ -56,7 +58,7 @@ class TrainEnvConfig:
             width=int(self.resolution),
             height=int(self.resolution),
             ee_dof=4,
-            reward_type="dense",
+            reward_type=self.reward_mode if self.reward_mode in ("staged", "hybrid") else "dense",
             randomize_domain=bool(self.randomize_domain),
             include_privileged_obs=False,
             gripper_pause=False,

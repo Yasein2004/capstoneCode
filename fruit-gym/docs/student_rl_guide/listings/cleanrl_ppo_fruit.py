@@ -101,7 +101,7 @@ class Args:
     camera: str = "wrist1"
     resolution: int = 84
     episode_limit: int = 1_000
-    randomize_domain: bool = False
+    randomize_domain: bool = True
     run_dir: Path = Path("runs/ppo_fruit")
     checkpoint_out: Path = Path("checkpoints/cleanrl_ppo_fruit.pt")
     save_interval_updates: int = 10

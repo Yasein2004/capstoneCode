@@ -71,6 +71,9 @@ REWARD_TERMS = (
     "r_grasp", "r_red", "r_alignment", "r_in_box", "r_green_in_box_penalty", "r_col", "r_dist",
     "r_attempt_close", "r_bad_grasp", "r_energy", "r_smooth", "r_gripper", "r_alive",
 )
+# Logged only in hybrid runs, so the CSV columns of runs in the other modes (and their
+# --resume) stay as they were.
+HYBRID_TERMS = ("r_shaping",)
 
 
 # ============================================================
@@ -86,14 +89,14 @@ class Config:
     # environment (student_rl.train_env.TrainEnvConfig)
     cameras: tuple = CAMERAS                 # ("wrist1",) for one camera
     resolution: int = 84                     # the encoder is built for 84x84
-    episode_limit: int = 1000                # same as the evaluator default
-    randomize_domain: bool = False           # stage 1: fixed scene; stage 2: --randomize-domain
-    reward_mode: str = "potential"           # potential-based shaping; "dense" = evaluator reward
+    episode_limit: int = 2500                # same as the evaluator default
+    randomize_domain: bool = False          # stage 1: fixed scene; stage 2: --randomize-domain
+    reward_mode: str = "dense"           # potential-based shaping; "dense" = evaluator reward
     physics_dt: float = 0.001
     reward_scale: float = 1.0                # constant factor on the reward stored in replay
 
     # schedule (all counts are environment steps; action_repeat is 1)
-    num_train_frames: int = 200_000
+    num_train_frames: int = 1_400_000
     num_seed_frames: int = 4_000             # steps before the first update (4 episodes)
     num_expl_steps: int = 4_000              # uniform-random actions for this many steps
     update_every_steps: int = 2              # one gradient update every 2 env steps (upstream DrM)
@@ -106,14 +109,14 @@ class Config:
     batch_size: int = 256
     replay_buffer_size: int = 0              # 0 = as many transitions as fit in replay_ram_gb
     replay_auto: bool = False                # set by finalize(): size was derived, recompute on --resume
-    replay_ram_gb: float = 6.4               # RAM budget for the replay buffer on the 16 GB laptop
+    replay_ram_gb: float = 8.5        #edited  from 6.4     # RAM budget for the replay buffer on the 16 GB laptop
     replay_buffer_num_workers: int = 1
     nstep: int = 3
     discount: float = 0.99
 
     # agent (DrM/agents/drm_mv.py, defaults from DrM/cfgs/agent/drm.yaml where they exist)
-    lr: float = 1e-4
-    feature_dim: int = 50
+    lr: float = 8*1e-5
+    feature_dim: int = 100
     hidden_dim: int = 1024
     critic_target_tau: float = 0.01
     encoder_views: int = 0                   # 0 = shared encoder run per camera; 1 = all channels in one pass
@@ -129,7 +132,7 @@ class Config:
     max_perturb_factor: float = 0.9
     perturb_rate: float = 2.0
     stddev_type: str = "awake"
-    stddev_schedule: str = "linear(1.0,0.1,100000)"  # counted from the step the agent "awakens"
+    stddev_schedule: str = "linear(1.0,0.1,500000)"  # counted from the step the agent "awakens"
     stddev_clip: float = 0.3
     expectile: float = 0.9
     dormant_log_every: int = 1000            # updates between the logging-only dormant ratios
@@ -226,6 +229,7 @@ class Workspace:
     def __init__(self, cfg: Config, run_dir: Path, purge_step: int | None = None):
         self.cfg = cfg
         self.run_dir = run_dir
+        self.reward_terms = REWARD_TERMS + (HYBRID_TERMS if cfg.reward_mode == "hybrid" else ())
         self.device = checkpointing.default_device() if cfg.device == "cuda" else torch.device(cfg.device)
         utils.set_seed_everywhere(cfg.seed)
 
@@ -430,7 +434,7 @@ class Workspace:
             log("env_ms", 1e3 * ep["env_s"] / max(1, ep["steps"]))
             log("act_ms", 1e3 * ep["act_s"] / max(1, ep["steps"]))
             log("update_ms", 1e3 * ep["update_s"] / ep["updates"] if ep["updates"] else math.nan)
-            for k in REWARD_TERMS:
+            for k in self.reward_terms:
                 log(k, ep["terms"].get(k, 0.0))
             for k in AGENT_METRICS:  # per-episode means (awaken_step: latest value); NaN before the first update
                 if not ep["updates"]:
@@ -485,7 +489,7 @@ class Workspace:
             ep["env_s"] += time.perf_counter() - t1
             ep["ret"] += time_step.raw_reward
             ep["steps"] += 1
-            for k in REWARD_TERMS:
+            for k in self.reward_terms:
                 if k in time_step.info:
                     ep["terms"][k] += float(time_step.info[k])
             self.global_step += 1
