@@ -91,6 +91,9 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
         settle_extra_s: float = 3.0,
         settle_v_tol: float = 0.003,
         settle_damping_scale: float = 0.3,
+        potential_stem_rule: str = "nearest",
+        disp_tol_m: float = 0.0,
+        target_berry_grace_m: float = 0.0,
         **kwargs,
     ):
         control_dt, physics_dt, n_substeps = self._validate_timing(control_dt, physics_dt)
@@ -156,6 +159,9 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
             reward_scales=reward_scales,
             use_potential_rewards=use_potential_rewards,
             shaping_gamma=shaping_gamma,
+            potential_stem_rule=potential_stem_rule,
+            disp_tol_m=disp_tol_m,
+            target_berry_grace_m=target_berry_grace_m,
         )
         self._pending_removals = {}
         self._grasped_pending = set()

@@ -3,6 +3,9 @@ import numpy as np
 from dataclasses import dataclass
 import mujoco
 
+POTENTIAL_STEM_RULES = ("nearest", "min_d_plus_rho")
+
+
 @dataclass
 class RewardConfig:
     reward_type: str = "dense"
@@ -10,6 +13,33 @@ class RewardConfig:
     use_potential_rewards: bool = False
     shaping_gamma: float = 0.99
     reward_scales: dict | None = None
+    # Which ripe stem the potential-mode alignment potential measures:
+    # "nearest" - the stem nearest to the TCP (potential mode, unchanged);
+    # "min_d_plus_rho" - the stem with the smallest distance + lateral offset (potential_v2),
+    #   so that Phi_red + Phi_align = -min_i(d_i + rho_i) does not jump where the nearest
+    #   stem changes.  min_red_dist / radial_dist always keep the nearest stem.
+    potential_stem_rule: str = "nearest"
+    # Contact relief of potential_v3; 0 (the default) leaves r_dist and r_col exactly as before.
+    # disp_tol_m: per-fruit displacement (m) that r_dist ignores, so resting creep and a snag the
+    #   plant has recovered from cost nothing:
+    #   r_dist = -tanh(20 * sum_i max(0, |p_i - p_i0| - disp_tol_m) / n_fruit).
+    # target_berry_grace_m: within this distance of the nearest ripe stem, finger contact with
+    #   that fruit's own berry alone is not a collision (r_col only; held_fruit_ids is unchanged).
+    disp_tol_m: float = 0.0
+    target_berry_grace_m: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.potential_stem_rule not in POTENTIAL_STEM_RULES:
+            raise ValueError(f"potential_stem_rule must be one of {POTENTIAL_STEM_RULES}")
+        if self.potential_stem_rule != "nearest" and not self.use_potential_rewards:
+            raise ValueError("potential_stem_rule only applies with use_potential_rewards=True")
+        for name in ("disp_tol_m", "target_berry_grace_m"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not np.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be a finite number >= 0")
+            if value and self.reward_type in ("staged", "hybrid"):
+                # staged/hybrid replace r_col and r_dist with their own terms
+                raise ValueError(f"{name} has no effect with reward_type={self.reward_type!r}")
 
     def scales(self) -> dict:
         if self.reward_type in ("staged", "hybrid"):
@@ -208,11 +238,14 @@ def _compute_privileged_info(env) -> dict:
         "left_finger_contacts": 0,
         "right_finger_contacts": 0,
         "total_displacement": 0.0,
+        "excess_displacement": 0.0,
         "grasped_idx": None,
         "grasped_unripe_idx": None,
+        "closest_red_id": None,
     }
 
     # Nearest red stem (compute from stem geom positions)
+    closest = None
     if red_ids:
         dists = {}
         for rid in red_ids:
@@ -230,6 +263,27 @@ def _compute_privileged_info(env) -> dict:
     else:
         info["min_red_dist"] = 0.0
         info["radial_dist"] = 0.0
+    info["closest_red_id"] = closest
+
+    # Alignment potential of potential_v2 (RewardConfig.potential_stem_rule "min_d_plus_rho"):
+    # k = first argmin of d + rho over the same candidates as above, and
+    # pot_align = rho_k + (d_k - min_red_dist), so Phi_red + Phi_align = -min_i(d_i + rho_i)
+    # while Phi_red stays -min_red_dist.  When k is the nearest stem, pot_align == radial_dist
+    # exactly; with no ripe stem left it is 0, so Phi = 0.
+    cfg = getattr(env, "reward_cfg", None)
+    if getattr(cfg, "potential_stem_rule", "nearest") == "min_d_plus_rho":
+        info["pot_align"] = info["radial_dist"]
+        best = None
+        for rid in red_ids:
+            inst = env.fruit_instances.get(rid)
+            if not inst or inst.stem_geom is None:
+                continue
+            vec = env.data.geom_xpos[int(inst.stem_geom)] - tcp_pos
+            d, rho = float(np.linalg.norm(vec)), float(abs(np.dot(vec, gripper_y)))
+            if best is None or d + rho < best[0] + best[1]:
+                best = (d, rho)
+        if best is not None:
+            info["pot_align"] = best[1] + (best[0] - info["min_red_dist"])
 
     # Red stems inside gripper box
     def _in_box(p):
@@ -336,19 +390,27 @@ def _compute_privileged_info(env) -> dict:
         info["grasped_unripe_idx"] = common_green_stems.pop()
 
 
-    # Displacement (using representative fruit geom)
+    # Displacement (using representative fruit geom); excess_displacement is the part beyond
+    # RewardConfig.disp_tol_m per fruit (equal to the total when the tolerance is 0)
+    tol = float(getattr(cfg, "disp_tol_m", 0.0))
     total = 0.0
+    excess = 0.0
     for gid in green_ids:
         cur = _rep_pos(env, gid, rep_geom)
         init = getattr(env, "green_positions", {}).get(gid, cur)
         if cur is not None and init is not None:
-            total += np.linalg.norm(cur - init)
+            norm = np.linalg.norm(cur - init)
+            total += norm
+            excess += max(0.0, float(norm) - tol)
     for rid in red_ids:
         cur = _rep_pos(env, rid, rep_geom)
         init = getattr(env, "red_positions", {}).get(rid, cur)
         if cur is not None and init is not None:
-            total += np.linalg.norm(cur - init)
+            norm = np.linalg.norm(cur - init)
+            total += norm
+            excess += max(0.0, float(norm) - tol)
     info["total_displacement"] = float(total)
+    info["excess_displacement"] = float(excess)
     return info
 # -----------------------
 
@@ -362,7 +424,8 @@ def _phi_red(priv: dict) -> float:
 def _phi_align(priv: dict) -> float:
     if not np.isfinite(priv["min_red_dist"]):
         return 0.0
-    return float(-priv["radial_dist"])
+    # pot_align exists only under potential_stem_rule "min_d_plus_rho" (potential_v2)
+    return float(-priv.get("pot_align", priv["radial_dist"]))
 
 def _phi_inbox(priv: dict) -> float:
     """1.0 if exactly one red stem is in the box and no green stems are in the box; else 0.0."""
@@ -602,10 +665,23 @@ def compute_reward(env, action: np.ndarray) -> tuple[float, dict]:
 
     r_green_in_box_penalty = -1.0 if priv["green_stems_in_box_count"] > 0 else 0.0
     r_col = -1.0 if priv["collision_detected"] else 0.0
+    # potential_v3: near the nearest ripe stem, touching only that fruit's own berry (besides any
+    # held fruit) is part of reaching its stem, not a collision.  Contact with any other berry
+    # still costs r_col.
+    grace = getattr(cfg, "target_berry_grace_m", 0.0)
+    target = priv.get("closest_red_id")
+    if r_col and grace > 0 and target is not None and priv["min_red_dist"] < grace:
+        if not collision_from_contacts(
+            priv.get("touched_fruit_geoms", ()),
+            set(priv.get("held_fruit_ids", ())) | {target},
+            getattr(env, "fruit_instances", {}),
+        ):
+            r_col = 0.0
     # Mean displacement of the remaining fruit from their reset snapshot, so the
     # penalty does not grow with the number of fruit in the scene.
     n_fruit = len(getattr(env, "red_blocks", []) or []) + len(getattr(env, "green_blocks", []) or [])
-    r_dist = -np.tanh(20.0 * priv["total_displacement"] / max(1, n_fruit))
+    disp = priv["excess_displacement"] if getattr(cfg, "disp_tol_m", 0.0) > 0 else priv["total_displacement"]
+    r_dist = -np.tanh(20.0 * disp / max(1, n_fruit))
 
     r_energy = -np.linalg.norm(action[:-1])
     r_smooth = -np.linalg.norm(action[:-1] - getattr(env, "prev_action", np.zeros_like(action))[:-1])

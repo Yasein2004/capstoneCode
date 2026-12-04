@@ -21,7 +21,8 @@ import numpy as np
 from .env_factory import ENV_ID, STATE_KEYS, STATE_SIZE, _InitialSeed
 
 CAMERAS = ("wrist1", "wrist2")
-REWARD_MODES = ("dense", "potential", "staged", "hybrid")
+REWARD_MODES = ("dense", "potential", "staged", "hybrid", "potential_v2", "potential_v3")
+POTENTIAL_MODES = ("potential", "potential_v2", "potential_v3")
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,12 @@ class TrainEnvConfig:
     # "dense": the default environment reward that student_rl.evaluate reports.
     # "staged": per-fruit step cost with progress refunds (fruit_gym reward.py, _staged_terms).
     # "hybrid": staged plus progress shaping towards the stems (fruit_gym reward.py, _hybrid_phi).
+    # "potential_v2": potential with r_grasp 50 and the alignment potential measured on the stem
+    #   with the smallest d + rho (fruit_gym reward.py, RewardConfig.potential_stem_rule).
+    # "potential_v3": potential_v2 with shaping_gamma 0.992 (adds -0.2 * min_i(d_i + rho_i) per
+    #   step, so parking far from every stem costs), a 2.5 cm per-fruit tolerance in r_dist and
+    #   no r_col for touching the nearest ripe fruit's own berry within 5 cm of its stem
+    #   (RewardConfig.disp_tol_m / target_berry_grace_m).
     reward_mode: str = "potential"
     reward_scales: dict[str, float] = field(default_factory=dict)
     physics_dt: float = 0.001
@@ -64,11 +71,20 @@ class TrainEnvConfig:
             gripper_pause=False,
             discrete_gripper=True,
             render_mode="rgb_array",
-            use_potential_rewards=self.reward_mode == "potential",
+            use_potential_rewards=self.reward_mode in POTENTIAL_MODES,
             physics_dt=float(self.physics_dt),
         )
-        if self.reward_scales:
-            kwargs["reward_scales"] = {k: float(v) for k, v in self.reward_scales.items()}
+        scales = dict(self.reward_scales)
+        if self.reward_mode in ("potential_v2", "potential_v3"):
+            # the trainer does not forward reward_scales, so the mode carries its r_grasp here
+            kwargs["potential_stem_rule"] = "min_d_plus_rho"
+            scales = {"r_grasp": 50.0, **scales}  # explicit reward_scales still win
+        if self.reward_mode == "potential_v3":
+            kwargs["shaping_gamma"] = 0.992
+            kwargs["disp_tol_m"] = 0.025
+            kwargs["target_berry_grace_m"] = 0.05
+        if scales:
+            kwargs["reward_scales"] = {k: float(v) for k, v in scales.items()}
         return kwargs
 
     def to_dict(self) -> dict[str, Any]:
