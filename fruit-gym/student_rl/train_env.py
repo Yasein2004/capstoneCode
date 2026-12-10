@@ -21,8 +21,8 @@ import numpy as np
 from .env_factory import ENV_ID, STATE_KEYS, STATE_SIZE, _InitialSeed
 
 CAMERAS = ("wrist1", "wrist2")
-REWARD_MODES = ("dense", "potential", "staged", "hybrid", "potential_v2", "potential_v3")
-POTENTIAL_MODES = ("potential", "potential_v2", "potential_v3")
+REWARD_MODES = ("dense", "potential", "staged", "hybrid", "potential_v2", "potential_v3", "potential_v3b")
+POTENTIAL_MODES = ("potential", "potential_v2", "potential_v3", "potential_v3b")
 
 
 @dataclass(frozen=True)
@@ -42,6 +42,11 @@ class TrainEnvConfig:
     #   step, so parking far from every stem costs), a 2.5 cm per-fruit tolerance in r_dist and
     #   no r_col for touching the nearest ripe fruit's own berry within 5 cm of its stem
     #   (RewardConfig.disp_tol_m / target_berry_grace_m).
+    # "potential_v3b": potential_v3 with shaping_gamma 1.0 and r_grasp 100. In the agent's 0.99
+    #   frame the shaping is the exact 0.99 shaping plus a cost of 1.0 * min_i(d_i + rho_i) per step
+    #   (5x v3's 0.2), felt while parked away from the remaining ripe stems; the undiscounted shaping
+    #   sum telescopes to Phi_T - Phi_0, so v3's standing reward of 0.8 * (d + rho) per step is gone.
+    #   r_grasp 100 offsets the larger cost each pick then pays when the nearest stem moves farther.
     reward_mode: str = "potential"
     reward_scales: dict[str, float] = field(default_factory=dict)
     physics_dt: float = 0.001
@@ -75,12 +80,13 @@ class TrainEnvConfig:
             physics_dt=float(self.physics_dt),
         )
         scales = dict(self.reward_scales)
-        if self.reward_mode in ("potential_v2", "potential_v3"):
+        if self.reward_mode in ("potential_v2", "potential_v3", "potential_v3b"):
             # the trainer does not forward reward_scales, so the mode carries its r_grasp here
             kwargs["potential_stem_rule"] = "min_d_plus_rho"
-            scales = {"r_grasp": 50.0, **scales}  # explicit reward_scales still win
-        if self.reward_mode == "potential_v3":
-            kwargs["shaping_gamma"] = 0.992
+            r_grasp = 100.0 if self.reward_mode == "potential_v3b" else 50.0
+            scales = {"r_grasp": r_grasp, **scales}  # explicit reward_scales still win
+        if self.reward_mode in ("potential_v3", "potential_v3b"):
+            kwargs["shaping_gamma"] = 1.0 if self.reward_mode == "potential_v3b" else 0.992
             kwargs["disp_tol_m"] = 0.025
             kwargs["target_berry_grace_m"] = 0.05
         if scales:
