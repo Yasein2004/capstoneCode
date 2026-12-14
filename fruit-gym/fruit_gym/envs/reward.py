@@ -3,7 +3,7 @@ import numpy as np
 from dataclasses import dataclass
 import mujoco
 
-POTENTIAL_STEM_RULES = ("nearest", "min_d_plus_rho")
+POTENTIAL_STEM_RULES = ("nearest", "min_d_plus_rho", "min_d_plus_rho_vine_end")
 
 
 @dataclass
@@ -18,6 +18,13 @@ class RewardConfig:
     # "min_d_plus_rho" - the stem with the smallest distance + lateral offset (potential_v2),
     #   so that Phi_red + Phi_align = -min_i(d_i + rho_i) does not jump where the nearest
     #   stem changes.  min_red_dist / radial_dist always keep the nearest stem.
+    # "min_d_plus_rho_vine_end" - as min_d_plus_rho, but d and rho are measured to the vine-side end of
+    #   each ripe stem capsule (potential_v3ve; see _stem_vine_end): where the stem joins the vine, which
+    #   on forked plants lies close to sibling stems.  Only the sum Phi_red + Phi_align moves there:
+    #   min_red_dist, radial_dist and closest_red_id (and with them Phi_red, the privileged observation,
+    #   r_attempt_close's 3 cm and the target_berry_grace_m test), Phi_inbox and r_green_in_box_penalty
+    #   stay on the stem centres, and the pick credit (both fingers on one ripe stem, berry moved
+    #   < 5 cm) is unchanged.
     potential_stem_rule: str = "nearest"
     # Contact relief of potential_v3; 0 (the default) leaves r_dist and r_col exactly as before.
     # disp_tol_m: per-fruit displacement (m) that r_dist ignores, so resting creep and a snag the
@@ -141,6 +148,22 @@ def _fruit_rep_pos(env, fruit_id: int) -> np.ndarray:
         return None
     gid = int(inst.fruit_geoms[0])
     return env.data.geom_xpos[gid].copy()
+
+_STEM_CAPSULE_TYPES = (int(mujoco.mjtGeom.mjGEOM_CAPSULE), int(mujoco.mjtGeom.mjGEOM_CYLINDER))
+
+def _stem_vine_end(env, inst) -> np.ndarray:
+    """Stem capsule centre + half-length along its axis, pointing away from the fruit's own berry
+    (potential_v3ve).  On the plant assets this is where the stem joins the vine."""
+    g = int(inst.stem_geom)
+    p = env.data.geom_xpos[g]
+    if int(env.model.geom_type[g]) not in _STEM_CAPSULE_TYPES:
+        raise ValueError("potential_stem_rule 'min_d_plus_rho_vine_end' needs capsule/cylinder stem geoms")
+    if not inst.fruit_geoms:  # no berry to point away from; never silently fall back to the centre
+        raise ValueError("potential_stem_rule 'min_d_plus_rho_vine_end' needs the fruit's berry geom")
+    u = env.data.geom_xmat[g].reshape(3, 3)[:, 2]
+    if np.dot(u, p - env.data.geom_xpos[int(inst.fruit_geoms[0])]) < 0:
+        u = -u
+    return p + float(env.model.geom_size[g][1]) * u
 
 def _is_point_in_gripper_box(env, point_world: np.ndarray) -> bool:
     # match your original dimensions
@@ -270,15 +293,23 @@ def _compute_privileged_info(env) -> dict:
     # pot_align = rho_k + (d_k - min_red_dist), so Phi_red + Phi_align = -min_i(d_i + rho_i)
     # while Phi_red stays -min_red_dist.  When k is the nearest stem, pot_align == radial_dist
     # exactly; with no ripe stem left it is 0, so Phi = 0.
+    # "min_d_plus_rho_vine_end" (potential_v3ve) measures d_i and rho_i to each stem's vine-side
+    # end (_stem_vine_end) instead; min_red_dist stays on the stem centre, so there pot_align is
+    # not radial_dist and can be negative, but Phi_red + Phi_align is still -min_i(d_i + rho_i).
     cfg = getattr(env, "reward_cfg", None)
-    if getattr(cfg, "potential_stem_rule", "nearest") == "min_d_plus_rho":
+    rule = getattr(cfg, "potential_stem_rule", "nearest")
+    if rule in ("min_d_plus_rho", "min_d_plus_rho_vine_end"):
         info["pot_align"] = info["radial_dist"]
         best = None
         for rid in red_ids:
             inst = env.fruit_instances.get(rid)
             if not inst or inst.stem_geom is None:
                 continue
-            vec = env.data.geom_xpos[int(inst.stem_geom)] - tcp_pos
+            if rule == "min_d_plus_rho_vine_end":
+                tgt = _stem_vine_end(env, inst)
+            else:
+                tgt = env.data.geom_xpos[int(inst.stem_geom)]
+            vec = tgt - tcp_pos
             d, rho = float(np.linalg.norm(vec)), float(abs(np.dot(vec, gripper_y)))
             if best is None or d + rho < best[0] + best[1]:
                 best = (d, rho)
@@ -424,7 +455,8 @@ def _phi_red(priv: dict) -> float:
 def _phi_align(priv: dict) -> float:
     if not np.isfinite(priv["min_red_dist"]):
         return 0.0
-    # pot_align exists only under potential_stem_rule "min_d_plus_rho" (potential_v2)
+    # pot_align exists only under potential_stem_rule "min_d_plus_rho" (potential_v2/v3/v3b) and
+    # "min_d_plus_rho_vine_end" (potential_v3ve)
     return float(-priv.get("pot_align", priv["radial_dist"]))
 
 def _phi_inbox(priv: dict) -> float:

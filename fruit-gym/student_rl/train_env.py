@@ -21,8 +21,9 @@ import numpy as np
 from .env_factory import ENV_ID, STATE_KEYS, STATE_SIZE, _InitialSeed
 
 CAMERAS = ("wrist1", "wrist2")
-REWARD_MODES = ("dense", "potential", "staged", "hybrid", "potential_v2", "potential_v3", "potential_v3b")
-POTENTIAL_MODES = ("potential", "potential_v2", "potential_v3", "potential_v3b")
+REWARD_MODES = ("dense", "potential", "staged", "hybrid", "potential_v2", "potential_v3", "potential_v3b",
+                "potential_v3ve")
+POTENTIAL_MODES = ("potential", "potential_v2", "potential_v3", "potential_v3b", "potential_v3ve")
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,13 @@ class TrainEnvConfig:
     #   (5x v3's 0.2), felt while parked away from the remaining ripe stems; the undiscounted shaping
     #   sum telescopes to Phi_T - Phi_0, so v3's standing reward of 0.8 * (d + rho) per step is gone.
     #   r_grasp 100 offsets the larger cost each pick then pays when the nearest stem moves farther.
+    # "potential_v3ve": potential_v3 with d and rho measured to the vine-side end of each ripe stem capsule
+    #   (centre + half-length along the stem, away from its berry) instead of the stem centre
+    #   (RewardConfig.potential_stem_rule "min_d_plus_rho_vine_end").  That end is where the stem joins
+    #   the vine; on forked plants it lies close to sibling stems.  Only r_red + r_alignment follows it:
+    #   the nearest-stem distance, offset and id (r_red, the privileged observation, r_attempt_close's
+    #   3 cm, the 5 cm r_col grace), r_in_box and r_green_in_box_penalty stay on the stem centres, and
+    #   the pick credit is unchanged.
     reward_mode: str = "potential"
     reward_scales: dict[str, float] = field(default_factory=dict)
     physics_dt: float = 0.001
@@ -80,12 +88,14 @@ class TrainEnvConfig:
             physics_dt=float(self.physics_dt),
         )
         scales = dict(self.reward_scales)
-        if self.reward_mode in ("potential_v2", "potential_v3", "potential_v3b"):
+        if self.reward_mode in ("potential_v2", "potential_v3", "potential_v3b", "potential_v3ve"):
             # the trainer does not forward reward_scales, so the mode carries its r_grasp here
             kwargs["potential_stem_rule"] = "min_d_plus_rho"
+            if self.reward_mode == "potential_v3ve":
+                kwargs["potential_stem_rule"] = "min_d_plus_rho_vine_end"
             r_grasp = 100.0 if self.reward_mode == "potential_v3b" else 50.0
             scales = {"r_grasp": r_grasp, **scales}  # explicit reward_scales still win
-        if self.reward_mode in ("potential_v3", "potential_v3b"):
+        if self.reward_mode in ("potential_v3", "potential_v3b", "potential_v3ve"):
             kwargs["shaping_gamma"] = 1.0 if self.reward_mode == "potential_v3b" else 0.992
             kwargs["disp_tol_m"] = 0.025
             kwargs["target_berry_grace_m"] = 0.05
