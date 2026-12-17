@@ -512,6 +512,35 @@ def rebase_potentials_after_removal(env, info: dict) -> float:
     return float(total)
 
 
+def shaping_terms(cfg: RewardConfig) -> tuple[str, ...]:
+    """The reward terms that are potential-based shaping in this configuration (none in dense,
+    staged and sparse: staged's r_red / r_alignment / r_in_box are rewards for the state itself)."""
+    if cfg.use_potential_rewards:
+        return tuple(key for key, _, _ in _POTENTIAL_TERMS)
+    if cfg.reward_type == "hybrid":
+        return ("r_shaping",)
+    return ()
+
+
+def shaping_potential(env) -> float:
+    """Weighted potential of the potential-based shaping inside this env's reward (0 if it has none).
+
+    Potential mode pays sum_k w_k * (shaping_gamma * Phi_k(s') - Phi_k(s)) as r_red, r_alignment and
+    r_in_box; hybrid mode pays w * (Phi_h(s') - Phi_h(s)) as r_shaping.  This returns the weighted
+    potential of the state the env stored last: the initial state after a reset, the new state
+    (after any removal) after a step.  Only reads; the reward is unchanged.
+    """
+    cfg = getattr(env, "reward_cfg", None)
+    if cfg is None:
+        return 0.0
+    scales = cfg.scales()
+    if cfg.use_potential_rewards:
+        return float(sum(scales[key] * float(getattr(env, attr, 0.0)) for key, _, attr in _POTENTIAL_TERMS))
+    if cfg.reward_type == "hybrid":
+        return float(scales["r_shaping"] * float(getattr(env, "_hybrid_prev_phi", 0.0)))
+    return 0.0
+
+
 # -----------------------
 # Staged reward
 # -----------------------

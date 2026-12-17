@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 
 from .env_factory import EnvConfig, make_env
+from .returns import task_reward
 
 
 def load_agent(module_name: str, observation_space, action_space, seed: int, checkpoint=None):
@@ -55,8 +56,19 @@ def evaluate(
     episodes: int,
     base_seed: int,
     deterministic: bool,
+    observer=None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run complete episodes and return JSON-compatible episode and summary records."""
+    """Run complete episodes and return JSON-compatible episode and summary records.
+
+    "return" is the episode's sum of task_reward (student_rl/returns.py: the reward without its
+    potential-based shaping), "raw_return" the sum of the rewards env.step returned. They differ
+    only when the reward contains shaping; the dense reward used here by default has none.
+
+    `observer` (optional) only watches, e.g. to record videos or per-step files: it gets
+    on_reset(episode, seed, observation, info) after each reset, on_step(episode, step,
+    action, observation, reward, terminated, truncated, info) after each step,
+    on_episode_end(record) after each episode, and close() before the environment closes.
+    """
     records: list[dict[str, Any]] = []
     try:
         if isinstance(episodes, bool) or not isinstance(episodes, int) or episodes <= 0:
@@ -64,9 +76,12 @@ def evaluate(
         if isinstance(base_seed, bool) or not isinstance(base_seed, int) or base_seed < 0:
             raise ValueError("base_seed must be a non-negative integer")
         for episode_index in range(episodes):
-            observation, _ = env.reset(seed=base_seed + episode_index)
+            observation, reset_info = env.reset(seed=base_seed + episode_index)
             agent.reset()
+            if observer is not None:
+                observer.on_reset(episode_index, base_seed + episode_index, observation, reset_info)
             episode_return = 0.0
+            raw_return = 0.0
             episode_length = 0
             terminated = truncated = False
             final_info: dict[str, Any] = {}
@@ -77,27 +92,39 @@ def evaluate(
                     env.action_space,
                 )
                 observation, reward, terminated, truncated, final_info = env.step(action)
-                episode_return += float(reward)
+                episode_return += task_reward(reward, final_info)
+                raw_return += float(reward)
                 episode_length += 1
+                if observer is not None:
+                    observer.on_step(episode_index, episode_length, action, observation, reward,
+                                     terminated, truncated, final_info)
 
             record = {
                 "type": "episode",
                 "episode": episode_index,
                 "seed": base_seed + episode_index,
                 "return": episode_return,
+                "raw_return": raw_return,
                 "length": episode_length,
                 "success": bool(final_info.get("success", False)),
                 "ripe_fruits_picked": int(final_info.get("ripe_fruits_picked", 0)),
                 "unripe_fruits_picked": int(final_info.get("unripe_fruits_picked", 0)),
             }
             records.append(record)
+            if observer is not None:
+                observer.on_episode_end(record)
     finally:
-        env.close()
+        try:
+            if observer is not None:
+                observer.close()
+        finally:
+            env.close()
 
     summary = {
         "type": "summary",
         "episodes": len(records),
         "mean_return": float(np.mean([record["return"] for record in records])),
+        "mean_raw_return": float(np.mean([record["raw_return"] for record in records])),
         "mean_length": float(np.mean([record["length"] for record in records])),
         "successes": sum(record["success"] for record in records),
         "success_rate": float(np.mean([record["success"] for record in records])),

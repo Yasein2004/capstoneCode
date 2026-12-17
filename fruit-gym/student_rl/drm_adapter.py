@@ -24,7 +24,7 @@ class TimeStep:
         self.observation = observation
         self.observation_sensor = observation_sensor
         self.reward = reward            # scaled reward, the one stored in replay
-        self.raw_reward = raw_reward    # environment reward, the one logged
+        self.raw_reward = raw_reward    # environment reward (logs: task_reward of it, and the raw sum)
         self.discount = discount
         self.step_type = step_type
         self.action = action

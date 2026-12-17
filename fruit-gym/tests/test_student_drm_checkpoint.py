@@ -25,8 +25,9 @@ SMALL = dict(
 )
 
 
-def _agent(cams):
-    kwargs = dict(SMALL, obs_shape=[3 * len(cams), 84, 84], action_shape=[5], n_cams=len(cams))
+def _agent(cams, separate_encoders=False):
+    kwargs = dict(SMALL, obs_shape=[3 * len(cams), 84, 84], action_shape=[5], n_cams=len(cams),
+                  separate_encoders=separate_encoders)
     return checkpointing.build_agent(kwargs, "cpu")
 
 
@@ -79,6 +80,108 @@ def test_resume_load_restores_optimizer_and_rejects_architecture_change(tmp_path
             assert torch.equal(v, w), (name, k)
     with pytest.raises(ValueError, match="architecture"):
         checkpointing.load_checkpoint(path, _agent(("wrist1",)), "cpu")
+
+
+def _same_actions(a, b, n_cams=2):
+    obs = np.random.default_rng(0).integers(0, 255, (3 * n_cams, 84, 84), dtype=np.uint8)
+    state = np.linspace(-1, 1, 18).astype(np.float32)
+    np.testing.assert_allclose(a.act(obs, 5000, eval_mode=True, obs_sensor=state),
+                               b.act(obs, 5000, eval_mode=True, obs_sensor=state), atol=1e-6)
+
+
+def test_separate_encoders_round_trip(tmp_path):
+    cams = ("wrist1", "wrist2")
+    agent = _agent(cams, separate_encoders=True)
+    path = _save(tmp_path, agent, cams)
+    assert torch.load(path, map_location="cpu", weights_only=True)["agent_kwargs"]["separate_encoders"] is True
+
+    loaded, ckpt = checkpointing.load_for_inference(path, "cpu")
+    assert ckpt["agent_kwargs"]["separate_encoders"] is True
+    assert isinstance(loaded.encoder.convnets, torch.nn.ModuleList) and len(loaded.encoder.convnets) == 2
+    assert not hasattr(loaded.encoder, "convnet")
+    _same_actions(agent, loaded)
+    checkpointing.load_checkpoint(path, _agent(cams, separate_encoders=True), "cpu")  # resume: same architecture
+
+
+def test_resume_rejects_a_change_of_separate_encoders(tmp_path):
+    cams = ("wrist1", "wrist2")
+    shared = _save(tmp_path / "shared", _agent(cams), cams)
+    separate = _save(tmp_path / "separate", _agent(cams, separate_encoders=True), cams)
+    with pytest.raises(ValueError, match="architecture.*separate_encoders"):
+        checkpointing.load_checkpoint(shared, _agent(cams, separate_encoders=True), "cpu")
+    with pytest.raises(ValueError, match="architecture.*separate_encoders"):
+        checkpointing.load_checkpoint(separate, _agent(cams), "cpu")
+
+
+def test_checkpoint_from_before_separate_encoders_loads_as_shared(tmp_path, capsys):
+    cams = ("wrist1", "wrist2")
+    agent = _agent(cams)
+    path = _save(tmp_path, agent, cams)
+    raw = torch.load(path, map_location="cpu", weights_only=True)
+    del raw["agent_kwargs"]["separate_encoders"]  # as written before the option existed
+    torch.save(raw, path)
+
+    capsys.readouterr()
+    checkpointing.load_checkpoint(path, _agent(cams), "cpu")  # resume into a shared agent: no mismatch
+    assert "separate_encoders" not in capsys.readouterr().out
+
+    loaded, ckpt = checkpointing.load_for_inference(path, "cpu")
+    assert ckpt["agent_kwargs"]["separate_encoders"] is False
+    assert loaded.init_kwargs["separate_encoders"] is False
+    assert hasattr(loaded.encoder, "convnet") and not hasattr(loaded.encoder, "convnets")
+    _same_actions(agent, loaded)
+
+
+def _add_saved_kwargs(path, drop=(), **kwargs):
+    raw = torch.load(path, map_location="cpu", weights_only=True)
+    raw["agent_kwargs"].update(kwargs)
+    for key in drop:
+        del raw["agent_kwargs"][key]
+    torch.save(raw, path)
+
+
+REMOVED = r"encoder_views=1 \(one encoder over all 2 cameras' channels\), a mode that was removed"
+
+
+def test_normalise_agent_kwargs():
+    norm = checkpointing.normalise_agent_kwargs
+    legacy = {"n_cams": 2, "encoder_views": 2, "lr": 1e-4}
+    assert norm(legacy) == {"n_cams": 2, "lr": 1e-4, "separate_encoders": False}
+    assert legacy == {"n_cams": 2, "encoder_views": 2, "lr": 1e-4}  # a new dict; the input is unchanged
+    assert norm({"n_cams": 2, "encoder_views": None}) == {"n_cams": 2, "separate_encoders": False}
+    assert norm({"n_cams": 1, "encoder_views": 1}) == {"n_cams": 1, "separate_encoders": False}  # one camera
+    assert norm({"n_cams": 2, "separate_encoders": True}) == {"n_cams": 2, "separate_encoders": True}
+    with pytest.raises(ValueError, match=REMOVED):
+        norm({"n_cams": 2, "encoder_views": 1})
+
+
+# runs started on 15 Dec 2026 stored both encoder_views and separate_encoders; older runs only encoder_views
+@pytest.mark.parametrize("drop", [(), ("separate_encoders",)])
+@pytest.mark.parametrize("cams, views", [(("wrist1", "wrist2"), 2), (("wrist1",), 1)])
+def test_checkpoint_with_one_encoder_view_per_camera_still_loads(tmp_path, capsys, cams, views, drop):
+    # what every run stored before encoder_views was removed: one view per camera (== n_cams)
+    agent = _agent(cams)
+    path = _save(tmp_path, agent, cams)
+    _add_saved_kwargs(path, drop=drop, encoder_views=views)
+
+    capsys.readouterr()
+    checkpointing.load_checkpoint(path, _agent(cams), "cpu")  # resume: no architecture error
+    out = capsys.readouterr().out
+    assert "encoder_views" not in out and "[checkpoint] note" not in out
+
+    loaded, ckpt = checkpointing.load_for_inference(path, "cpu")
+    assert "encoder_views" not in ckpt["agent_kwargs"] and "encoder_views" not in loaded.init_kwargs
+    _same_actions(agent, loaded, n_cams=len(cams))
+
+
+def test_checkpoint_of_the_removed_six_channel_encoder_is_refused(tmp_path):
+    cams = ("wrist1", "wrist2")
+    path = _save(tmp_path, _agent(cams), cams)
+    _add_saved_kwargs(path, encoder_views=1)  # one encoder over both cameras' stacked channels
+    with pytest.raises(ValueError, match=REMOVED):
+        checkpointing.load_for_inference(path, "cpu")
+    with pytest.raises(ValueError, match=REMOVED):
+        checkpointing.load_checkpoint(path, _agent(cams), "cpu")
 
 
 def test_old_format_is_rejected_with_a_clear_message(tmp_path):

@@ -40,6 +40,8 @@ from .reward import (
     init_potentials,
     rebase_potentials_after_removal,
     reset_staged_state,
+    shaping_potential,
+    shaping_terms,
 )
 from .mujoco_utils import snapshot_pending_removals, tick_removal_timers
 import os
@@ -862,6 +864,7 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
         handle_gripper_control(self, action)
         run_opspace_substeps(self, n_substeps=self._n_substeps, warmup_ratio=0.2)
 
+        phi_prev = shaping_potential(self)
         pending_before = snapshot_pending_removals(self)
         reward, info = compute_reward(self, action)
         removed = tick_removal_timers(self, pending_before)
@@ -870,6 +873,12 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
             # use the post-removal potentials (Phi = 0 once no ripe fruit remain).
             reward = float(np.clip(reward + rebase_potentials_after_removal(self, info), -1e4, 1e4))
         info["success"] = len(self.red_blocks) == 0
+        # The potential-based shaping inside this step's reward (after any removal rebase) and the
+        # weighted potential before and after the step; all 0 without potential shaping. Loggers
+        # report reward - shaping as the task reward (student_rl/returns.py). Only reads.
+        info["shaping"] = float(sum(info[k] for k in shaping_terms(self.reward_cfg)))
+        info["shaping_phi_prev"] = phi_prev
+        info["shaping_phi_next"] = shaping_potential(self)
 
         if self.include_privileged_obs:
             self.current_privileged_info = get_privileged_info(self)
@@ -883,6 +892,7 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
         if self.reward_cfg.reward_type == "sparse":
             info["dense_reward"] = reward
             reward = 1.0 if info.get("r_grasp", 0.0) > 0 else 0.0
+            info["shaping"] = info["shaping_phi_prev"] = info["shaping_phi_next"] = 0.0  # no shaping in it
         terminated = bool(info.get("success", False))
         self.prev_gripper_state = self.gripper_state
         self.prev_action = action.copy()

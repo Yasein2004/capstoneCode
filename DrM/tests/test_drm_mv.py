@@ -118,8 +118,8 @@ def test_single_view_matches_drm_encoder():
     with torch.no_grad():
         assert torch.allclose(enc(x), ref(x), atol=1e-6)
 
-    # agent with encoder_views=1 on a single camera builds the same encoder
-    agent = make_agent(n_cams=1, encoder_views=1)
+    # an agent with a single camera builds the same encoder
+    agent = make_agent(n_cams=1)
     c = {k: tuple(v.shape) for k, v in agent.encoder.state_dict().items()}
     assert c == a
 
@@ -259,15 +259,22 @@ def test_gradient_isolation():
             encoder=False, critic=False, actor=True, value_predictor=False), seen
 
 
-def test_encoder_views_must_respect_camera_boundaries():
-    for bad in (3, 6):  # would split a camera's RGB channels across views
+def test_encoder_always_one_view_per_camera():
+    for n_cams in (1, 2, 3):
+        agent = make_agent(n_cams=n_cams)
+        enc = agent.encoder
+        assert enc.views == n_cams and enc.view_c == 3, n_cams
+        assert enc.repr_dim == n_cams * PER_VIEW
+        assert enc.convnet[0].in_channels == 3  # one camera's RGB, never more
+        assert not hasattr(agent, 'encoder_views')
+        assert 'encoder_views' not in agent.init_kwargs
+    # the removed option is no longer a parameter at all
+    for value in (None, 1, 2):
         try:
-            make_agent(n_cams=2, encoder_views=bad)
-        except AssertionError:
+            make_agent(n_cams=2, encoder_views=value)
+        except TypeError:
             continue
-        raise AssertionError(f'encoder_views={bad} with n_cams=2 must raise')
-    assert make_agent(n_cams=2, encoder_views=None).encoder.views == 2
-    assert make_agent(n_cams=2, encoder_views=1).encoder.views == 1
+        raise AssertionError(f'encoder_views={value!r} must raise TypeError')
 
 
 # 5 -------------------------------------------------------------------------
@@ -321,12 +328,12 @@ def test_per_camera_augmentation():
 def test_init_kwargs_roundtrip():
     _seed(6)
     agent = make_agent(obs_shape=np.array([6, 84, 84]), action_shape=[np.int64(A)],
-                       lr=np.float32(1e-4), encoder_views=None)
+                       lr=np.float32(1e-4))
     s = json.dumps(agent.init_kwargs)
     kw = json.loads(s)
     assert 'device' not in kw
     assert kw['obs_shape'] == [6, 84, 84] and kw['action_shape'] == [A]
-    assert kw['encoder_views'] == 2 and kw['n_cams'] == 2 and kw['state_dim'] == S
+    assert kw['n_cams'] == 2 and kw['state_dim'] == S
     expected_args = {
         'obs_shape', 'action_shape', 'lr', 'feature_dim', 'hidden_dim',
         'critic_target_tau', 'dormant_threshold', 'target_dormant_ratio',
@@ -334,9 +341,10 @@ def test_init_kwargs_roundtrip():
         'dormant_perturb_interval', 'min_perturb_factor',
         'max_perturb_factor', 'perturb_rate', 'num_expl_steps', 'stddev_type',
         'stddev_schedule', 'stddev_clip', 'expectile', 'use_tb', 'n_cams',
-        'state_dim', 'encoder_views', 'use_bf16', 'dormant_log_every'
+        'state_dim', 'use_bf16', 'dormant_log_every', 'separate_encoders'
     }
     assert set(kw) == expected_args
+    assert kw['separate_encoders'] is False
 
     agent.update(fake_iter(6), 1)  # move the weights away from init
 
@@ -400,16 +408,6 @@ def test_single_camera_end_to_end():
     _check_metrics(agent.update(fake_iter(3), 1))
 
 
-def test_two_cameras_single_encoder_view():
-    _seed(8)
-    agent = make_agent(n_cams=2, encoder_views=1)
-    assert agent.encoder.repr_dim == PER_VIEW
-    assert agent.encoder.convnet[0].in_channels == 6
-    obs = np.random.randint(0, 256, (6, 84, 84), dtype=np.uint8)
-    assert agent.act(obs, 0, True, np.zeros(S, np.float32)).shape == (A,)
-    _check_metrics(agent.update(fake_iter(6), 1))
-
-
 def test_bf16_flag_is_noop_on_cpu():
     _seed(9)
     a = make_agent(use_bf16=False)
@@ -433,6 +431,370 @@ def test_stack_frames_layout():
     assert got == [0, 10, 20, 1, 11, 21]  # camera-major, oldest -> newest
     single = stack_frames([frames[0][:, ::-1]], n_cams)
     assert single.flags['C_CONTIGUOUS']
+
+
+# 10 ------------------------------------------------------------------------
+# one conv stack per camera (separate_encoders=True / shared=False)
+def _n_params(m):
+    return sum(p.numel() for p in m.parameters())
+
+
+def _reference_conv_stack(view_c):
+    """Frozen copy of the shared conv stack as built before shared=False was
+    added: Sequential construction, then weight_init (as self.apply did)."""
+    nn = torch.nn
+    net = nn.Sequential(nn.Conv2d(view_c, 32, 3, stride=2),
+                        nn.ReLU(), nn.Conv2d(32, 32, 3, stride=1),
+                        nn.ReLU(), nn.Conv2d(32, 32, 3, stride=1),
+                        nn.ReLU(), nn.Conv2d(32, 32, 3, stride=1),
+                        nn.ReLU())
+    net.apply(drm_mv.utils.weight_init)
+    return net
+
+
+def test_shared_encoder_init_unchanged():
+    """shared=True (the default) builds the same module with the same RNG
+    consumption as before: seeded construction gives bit-identical weights."""
+    # (obs channels, cameras): 2 cams; 1 cam with frame_stack=2; 1 cam;
+    # 2 cams with frame_stack=2
+    for obs_shape, views in (((6, 84, 84), 2), ((6, 84, 84), 1),
+                             ((3, 84, 84), 1), ((12, 84, 84), 2)):
+        _seed(20)
+        enc = MultiViewEncoder(obs_shape, views)
+        after_enc = torch.rand(3)
+        _seed(20)
+        ref = _reference_conv_stack(obs_shape[0] // views)
+        after_ref = torch.rand(3)
+        assert enc.shared is True and not hasattr(enc, 'convnets')
+        sd, ref_sd = enc.state_dict(), ref.state_dict()
+        assert list(sd) == ['convnet.' + k for k in ref_sd]
+        for k, v in ref_sd.items():
+            assert torch.equal(sd['convnet.' + k], v), (obs_shape, views, k)
+        assert torch.equal(after_enc, after_ref)  # same RNG consumption
+        _seed(20)
+        assert all(torch.equal(a, b) for a, b in zip(
+            MultiViewEncoder(obs_shape, views, shared=True).state_dict().values(),
+            sd.values()))
+
+    # and drm.py's (unchanged) Encoder, seeded the same way
+    from DrM.agents.drm import Encoder
+    _seed(21)
+    ref = Encoder((3, 84, 84))
+    _seed(21)
+    enc = MultiViewEncoder((3, 84, 84), 1)
+    for k, v in ref.state_dict().items():
+        assert torch.equal(enc.state_dict()[k], v), k
+
+
+def test_separate_encoder_structure():
+    _seed(22)
+    enc = MultiViewEncoder((6, 84, 84), 2, shared=False)
+    shared = MultiViewEncoder((6, 84, 84), 2)
+    assert enc.shared is False and not hasattr(enc, 'convnet')
+    assert isinstance(enc.convnets, torch.nn.ModuleList) and len(enc.convnets) == 2
+    assert enc.views == 2 and enc.view_c == 3 and enc.repr_dim == 2 * PER_VIEW
+
+    ref_shapes = {k: tuple(v.shape) for k, v in shared.convnet.state_dict().items()}
+    for net in enc.convnets:
+        assert net[0].in_channels == 3
+        assert {k: tuple(v.shape) for k, v in net.state_dict().items()} == ref_shapes
+    assert list(enc.state_dict()) == [f'convnets.{v}.{k}' for v in range(2)
+                                      for k in shared.convnet.state_dict()]
+    # independently initialised stacks (biases start at 0 in both)
+    sd0, sd1 = enc.convnets[0].state_dict(), enc.convnets[1].state_dict()
+    for k in sd0:
+        if k.endswith('weight'):
+            assert not torch.equal(sd0[k], sd1[k]), k
+    # same initialisation scheme as the shared stack (utils.weight_init):
+    # orthogonal conv weights with the ReLU gain, zero biases
+    gain2 = torch.nn.init.calculate_gain('relu') ** 2
+    for net in enc.convnets:
+        for m in net:
+            if isinstance(m, torch.nn.Conv2d):
+                w = m.weight.detach().reshape(m.out_channels, -1)
+                g = w @ w.t() if w.shape[0] <= w.shape[1] else w.t() @ w
+                assert torch.allclose(g, gain2 * torch.eye(g.shape[0]), atol=1e-4)
+                assert torch.count_nonzero(m.bias) == 0
+    assert _n_params(enc) == 2 * _n_params(shared)
+
+    # the agent's encoder and its optimizer cover both stacks
+    agent = make_agent(separate_encoders=True)
+    assert agent.separate_encoders is True and agent.encoder.shared is False
+    assert _n_params(agent.encoder) == 2 * _n_params(make_agent().encoder)
+    opt_ids = {id(p) for g in agent.encoder_opt.param_groups for p in g['params']}
+    assert opt_ids == {id(p) for p in agent.encoder.parameters()}
+    assert len(opt_ids) == 2 * len(list(shared.parameters()))
+
+
+def test_separate_encoders_camera_independence_and_layout():
+    _seed(23)
+    enc = MultiViewEncoder((6, 84, 84), 2, shared=False)
+    x = torch.randint(0, 256, (2, 6, 84, 84)).float()
+    with torch.no_grad():
+        f = enc(x)
+        assert f.shape == (2, 2 * PER_VIEW)
+        # camera v's block = stack v on camera v's scaled channels (NCHW flatten)
+        for v in range(2):
+            exp = enc.convnets[v](x[:, 3 * v:3 * (v + 1)] / 255.0 - 0.5).reshape(2, -1)
+            assert torch.allclose(f[:, v * PER_VIEW:(v + 1) * PER_VIEW], exp,
+                                  atol=1e-6, rtol=0), v
+
+        # changing camera 1 changes only block 1, and vice versa
+        x1 = x.clone()
+        x1[:, 3:] = torch.randint(0, 256, (2, 3, 84, 84)).float()
+        f1 = enc(x1)
+        assert torch.equal(f[:, :PER_VIEW], f1[:, :PER_VIEW])
+        assert not torch.allclose(f[:, PER_VIEW:], f1[:, PER_VIEW:])
+        x0 = x.clone()
+        x0[:, :3] = 255 - x0[:, :3]
+        f0 = enc(x0)
+        assert not torch.allclose(f[:, :PER_VIEW], f0[:, :PER_VIEW])
+        assert torch.equal(f[:, PER_VIEW:], f0[:, PER_VIEW:])
+
+        # swapping the cameras does NOT swap the blocks (different stacks) ...
+        xs = torch.cat([x[:, 3:], x[:, :3]], dim=1)
+        fs = enc(xs)
+        assert not torch.allclose(fs[:, :PER_VIEW], f[:, PER_VIEW:], atol=1e-3)
+        assert not torch.allclose(fs[:, PER_VIEW:], f[:, :PER_VIEW], atol=1e-3)
+        # ... whereas with the shared encoder it does
+        shared = MultiViewEncoder((6, 84, 84), 2)
+        g, gs = shared(x), shared(xs)
+        assert torch.allclose(gs[:, :PER_VIEW], g[:, PER_VIEW:], atol=1e-6, rtol=0)
+        assert torch.allclose(gs[:, PER_VIEW:], g[:, :PER_VIEW], atol=1e-6, rtol=0)
+
+
+def test_separate_encoders_match_shared_with_same_weights():
+    _seed(24)
+    for obs_shape, views in (((6, 84, 84), 2), ((12, 84, 84), 2), ((9, 84, 84), 3)):
+        # float64: the summed float32 gradients differ by up to ~1e-4 depending
+        # on the CPU thread count, which made a float32 comparison flaky
+        shared = MultiViewEncoder(obs_shape, views).double()
+        sep = MultiViewEncoder(obs_shape, views, shared=False).double()
+        for net in sep.convnets:
+            net.load_state_dict(shared.convnet.state_dict())
+        x = torch.randint(0, 256, (3,) + obs_shape).double()
+        fa, fb = shared(x), sep(x)
+        assert fa.shape == fb.shape == (3, views * PER_VIEW)
+        assert torch.allclose(fa, fb, atol=1e-5, rtol=0), obs_shape
+        # backward: the shared stack's gradient is the sum of the per-view ones
+        w = torch.randn_like(fa)
+        (fa * w).sum().backward()
+        (fb * w).sum().backward()
+        for k, p in shared.convnet.named_parameters():
+            g = sum(dict(net.named_parameters())[k].grad for net in sep.convnets)
+            assert torch.allclose(p.grad, g, atol=1e-4, rtol=1e-4), (obs_shape, k)
+
+    # same at the agent level: same actions once the weights are copied over
+    _seed(25)
+    a = make_agent()
+    b = make_agent(separate_encoders=True)
+    for net in b.encoder.convnets:
+        net.load_state_dict(a.encoder.convnet.state_dict())
+    b.actor.load_state_dict(a.actor.state_dict())
+    obs = np.random.randint(0, 256, (6, 84, 84), dtype=np.uint8)
+    s = np.random.randn(S).astype(np.float32)
+    assert np.allclose(a.act(obs, 0, True, s), b.act(obs, 0, True, s), atol=1e-5)
+
+
+def test_separate_encoders_default_unchanged():
+    nets = ('encoder', 'actor', 'critic', 'critic_target', 'value_predictor')
+    _seed(26)
+    a = make_agent()
+    _seed(26)
+    b = make_agent(separate_encoders=False)
+    assert a.separate_encoders is False and b.separate_encoders is False
+    assert a.encoder.shared is True and hasattr(a.encoder, 'convnet')
+    assert set(a.encoder.state_dict()) == {
+        f'convnet.{i}.{p}' for i in (0, 2, 4, 6) for p in ('weight', 'bias')}
+    for n in nets:
+        sa, sb = getattr(a, n).state_dict(), getattr(b, n).state_dict()
+        assert list(sa) == list(sb), n
+        assert all(torch.equal(sa[k], sb[k]) for k in sa), n
+    assert a.init_kwargs == b.init_kwargs
+    assert a.init_kwargs['separate_encoders'] is False
+
+
+def test_separate_encoders_validation():
+    try:
+        make_agent(n_cams=1, separate_encoders=True)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError('separate_encoders=True with n_cams=1 must raise')
+    for obs_shape in ((6, 84, 84), (3, 84, 84)):
+        try:
+            MultiViewEncoder(obs_shape, 1, shared=False)
+        except AssertionError:
+            continue
+        raise AssertionError('shared=False with views=1 must raise')
+
+    # flags are stored as plain bools
+    a = make_agent(n_cams=2, separate_encoders=np.bool_(True))
+    assert a.separate_encoders is True and a.init_kwargs['separate_encoders'] is True
+    assert json.loads(json.dumps(a.init_kwargs))['separate_encoders'] is True
+    assert make_agent(separate_encoders=0).separate_encoders is False
+    # three cameras -> three stacks
+    c = make_agent(n_cams=3, separate_encoders=True)
+    assert len(c.encoder.convnets) == 3 and c.encoder.repr_dim == 3 * PER_VIEW
+    obs = np.random.randint(0, 256, (9, 84, 84), dtype=np.uint8)
+    assert c.act(obs, 0, True, np.zeros(S, np.float32)).shape == (A,)
+
+
+def test_separate_encoders_end_to_end():
+    _seed(27)
+    agent = make_agent(separate_encoders=True, dormant_log_every=1)
+    obs = np.random.randint(0, 256, (6, 84, 84), dtype=np.uint8)
+    state = np.random.randn(S).astype(np.float32)
+    for eval_mode in (True, False):
+        a = agent.act(obs, 0, eval_mode, state)
+        assert a.dtype == np.float32 and a.shape == (A,)
+        assert np.all(a >= -1.0) and np.all(a <= 1.0)
+
+    before = {k: v.clone() for k, v in agent.encoder.state_dict().items()}
+    it = fake_iter(6)
+    for step in (1, 2):
+        _check_metrics(agent.update(it, step))
+    _check_metrics(agent.update(fake_iter(6, numpy_out=True), 3))
+    now = agent.encoder.state_dict()
+    for v in range(2):  # both stacks are trained
+        assert any(not torch.equal(before[k], now[k])
+                   for k in before if k.startswith(f'convnets.{v}.')), v
+
+
+def test_gradient_isolation_separate_encoders():
+    """As test_gradient_isolation, with one conv stack per camera: the critic
+    loss writes gradients into both stacks, the predictor and actor losses
+    into neither."""
+    _seed(28)
+    agent = make_agent(separate_encoders=True)
+    nets = {'convnets.0': agent.encoder.convnets[0],
+            'convnets.1': agent.encoder.convnets[1],
+            'critic': agent.critic, 'actor': agent.actor,
+            'value_predictor': agent.value_predictor}
+
+    def snap(m):
+        return [None if p.grad is None else p.grad.clone() for p in m.parameters()]
+
+    def changed(a, b):
+        return any((x is None) != (y is None) or (x is not None and not torch.equal(x, y))
+                   for x, y in zip(a, b))
+
+    seen = {}
+    for name in ('update_predictor', 'update_critic', 'update_actor'):
+        fn = getattr(agent, name)
+
+        def wrapped(*args, _fn=fn, _name=name, **kwargs):
+            before = {n: snap(m) for n, m in nets.items()}
+            out = _fn(*args, **kwargs)
+            seen[_name] = {n: changed(before[n], snap(m)) for n, m in nets.items()}
+            return out
+
+        setattr(agent, name, wrapped)
+
+    for step in (1, 2):  # second update: every grad starts non-None
+        agent.update(fake_iter(6), step)
+        assert seen['update_predictor'] == {
+            'convnets.0': False, 'convnets.1': False, 'critic': False,
+            'actor': False, 'value_predictor': True}, seen
+        assert seen['update_critic'] == {
+            'convnets.0': True, 'convnets.1': True, 'critic': True,
+            'actor': False, 'value_predictor': False}, seen
+        assert seen['update_actor'] == {
+            'convnets.0': False, 'convnets.1': False, 'critic': False,
+            'actor': True, 'value_predictor': False}, seen
+        # every parameter of both stacks received a gradient
+        assert all(p.grad is not None for p in agent.encoder.parameters())
+
+
+def test_separate_encoders_perturb_keeps_conv_weights():
+    """utils.perturb only perturbs nn.Linear layers: both conv stacks keep
+    their weights, only the encoder's Adam state is reset."""
+    _seed(29)
+    agent = make_agent(separate_encoders=True)
+    agent.update(fake_iter(6), 1)  # non-init weights + Adam state
+    assert len(agent.encoder_opt.state) == len(list(agent.encoder.parameters()))
+    enc_before = {k: v.clone() for k, v in agent.encoder.state_dict().items()}
+    actor_before = {k: v.clone() for k, v in agent.actor.state_dict().items()}
+
+    agent.perturb(10)
+    enc_now = agent.encoder.state_dict()
+    assert list(enc_now) == list(enc_before)
+    for k, v in enc_before.items():
+        assert torch.equal(enc_now[k], v), k
+    assert len(agent.encoder_opt.state) == 0
+    actor_now = agent.actor.state_dict()
+    assert any(not torch.equal(actor_before[k], actor_now[k]) for k in actor_before)
+    # optimizer still bound to the (same) encoder parameters; training goes on
+    opt_ids = {id(p) for g in agent.encoder_opt.param_groups for p in g['params']}
+    assert opt_ids == {id(p) for p in agent.encoder.parameters()}
+    _check_metrics(agent.update(fake_iter(6), 2))
+    assert any(not torch.equal(enc_before[k], agent.encoder.state_dict()[k])
+               for k in enc_before)
+
+
+def test_separate_encoders_init_kwargs_roundtrip():
+    _seed(30)
+    agent = make_agent(separate_encoders=True)
+    s = json.dumps(agent.init_kwargs)
+    kw = json.loads(s)
+    assert kw['separate_encoders'] is True and kw['n_cams'] == 2
+    assert 'encoder_views' not in kw
+
+    agent.update(fake_iter(6), 1)  # move the weights away from init
+
+    rebuilt = DrMMultiViewAgent(device='cpu', **{
+        k: (tuple(v) if k in ('obs_shape', 'action_shape') else v)
+        for k, v in kw.items()
+    })
+    assert rebuilt.separate_encoders is True and rebuilt.encoder.shared is False
+    assert json.dumps(rebuilt.init_kwargs) == s
+    nets = ('encoder', 'actor', 'critic', 'critic_target', 'value_predictor')
+    for n in nets:
+        getattr(rebuilt, n).load_state_dict(getattr(agent, n).state_dict())  # strict
+
+    obs = np.random.randint(0, 256, (6, 84, 84), dtype=np.uint8)
+    state = np.random.randn(S).astype(np.float32)
+    agent.train(False)
+    rebuilt.train(False)
+    assert np.allclose(agent.act(obs, 10**6, True, state),
+                       rebuilt.act(obs, 10**6, True, state), atol=1e-6)
+
+    # kwargs saved before this option existed rebuild a shared encoder, which
+    # refuses the separate encoder's weights
+    old = {k: v for k, v in kw.items() if k != 'separate_encoders'}
+    shared = DrMMultiViewAgent(device='cpu', **old)
+    assert shared.separate_encoders is False and shared.encoder.shared is True
+    try:
+        shared.encoder.load_state_dict(agent.encoder.state_dict())
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError('loading separate stacks into a shared encoder must fail')
+
+
+def test_separate_encoders_frame_stack():
+    _seed(31)
+    agent = make_agent(n_cams=2, frame_stack=2, separate_encoders=True)
+    enc = agent.encoder
+    assert enc.view_c == 6 and len(enc.convnets) == 2
+    assert all(net[0].in_channels == 6 for net in enc.convnets)
+    assert enc.repr_dim == 2 * PER_VIEW
+
+    x = torch.randint(0, 256, (2, 12, 84, 84)).float()
+    x1 = x.clone()
+    x1[:, 6:] = torch.randint(0, 256, (2, 6, 84, 84)).float()  # camera 1 frames
+    with torch.no_grad():
+        f, f1 = enc(x), enc(x1)
+        for v in range(2):
+            exp = enc.convnets[v](x[:, 6 * v:6 * (v + 1)] / 255.0 - 0.5).reshape(2, -1)
+            assert torch.allclose(f[:, v * PER_VIEW:(v + 1) * PER_VIEW], exp,
+                                  atol=1e-6, rtol=0), v
+    assert torch.equal(f[:, :PER_VIEW], f1[:, :PER_VIEW])
+    assert not torch.allclose(f[:, PER_VIEW:], f1[:, PER_VIEW:])
+
+    obs = np.random.randint(0, 256, (12, 84, 84), dtype=np.uint8)
+    assert agent.act(obs, 0, False, np.zeros(S, np.float32)).shape == (A,)
+    _check_metrics(agent.update(fake_iter(12), 1))
 
 
 if __name__ == '__main__':  # minimal runner for environments without pytest

@@ -4,6 +4,12 @@ Started from a copy of ``drm.py``. The image + state fusion follows the
 upstream ``drm_adroit.py`` agent (``StateEncoder``, with ``obs_sensor`` passed
 to the actor, critic and value predictor).
 
+Image encoder: drm.py's conv stack, always run once per camera (each run sees
+only that camera's channels). By default one stack is shared by all cameras;
+with ``separate_encoders=True`` (n_cams >= 2) each camera has its own
+independent stack. With one camera it is exactly drm.py's Encoder. See
+``MultiViewEncoder``.
+
 Observation contract (shared with the training code):
   * obs:        uint8 (C, 84, 84), C = 3 * n_cams * frame_stack. Cameras are
                 concatenated camera-major on the channel axis:
@@ -85,15 +91,32 @@ class RandomShiftsAug(nn.Module):
                              align_corners=False)
 
 
+def _conv_stack(in_channels):
+    """drm.py's conv stack: (N, in_channels, 84, 84) -> (N, 32, 35, 35)."""
+    return nn.Sequential(nn.Conv2d(in_channels, 32, 3, stride=2),
+                         nn.ReLU(), nn.Conv2d(32, 32, 3, stride=1),
+                         nn.ReLU(), nn.Conv2d(32, 32, 3, stride=1),
+                         nn.ReLU(), nn.Conv2d(32, 32, 3, stride=1),
+                         nn.ReLU())
+
+
 class MultiViewEncoder(nn.Module):
-    """drm.py's conv encoder applied to each view with shared weights.
+    """drm.py's conv encoder applied to each camera.
 
-    The C input channels are split into ``views`` equal groups (camera-major
-    layout); each group goes through the same conv stack and the per-view
-    features are concatenated in view order. With views=1 this is exactly
-    drm.py's Encoder (same state_dict keys and shapes)."""
+    ``views`` is the number of cameras. The C input channels are split into
+    ``views`` equal groups, one per camera (camera-major layout: a camera's
+    3 * frame_stack channels), and the per-camera features are concatenated in
+    camera order. A conv stack never sees more than one camera's channels:
+      * shared=True (default): every camera goes through the same conv stack
+        ``self.convnet``. With one camera (views=1) this is exactly drm.py's
+        Encoder (same state_dict keys and shapes).
+      * shared=False: one conv stack per camera, ``self.convnets[v]``
+        (views >= 2, each initialised independently); camera v only goes
+        through stack v. Same output layout as shared=True, so with every
+        stack holding the shared stack's weights both modes give the same
+        features."""
 
-    def __init__(self, obs_shape, views=1):
+    def __init__(self, obs_shape, views=1, shared=True):
         super().__init__()
         assert len(obs_shape) == 3
         c, h, w = (int(x) for x in obs_shape)
@@ -102,18 +125,30 @@ class MultiViewEncoder(nn.Module):
         self.views = int(views)
         self.view_c = c // self.views
         self.repr_dim = self.views * CONV_OUT_DIM
+        self.shared = bool(shared)
 
-        self.convnet = nn.Sequential(nn.Conv2d(self.view_c, 32, 3, stride=2),
-                                     nn.ReLU(), nn.Conv2d(32, 32, 3, stride=1),
-                                     nn.ReLU(), nn.Conv2d(32, 32, 3, stride=1),
-                                     nn.ReLU(), nn.Conv2d(32, 32, 3, stride=1),
-                                     nn.ReLU())
+        if self.shared:
+            self.convnet = _conv_stack(self.view_c)
+        else:
+            assert self.views >= 2, \
+                f'one conv stack per view (shared=False) needs views >= 2, got {self.views}'
+            self.convnets = nn.ModuleList(
+                [_conv_stack(self.view_c) for _ in range(self.views)])
 
         self.apply(utils.weight_init)
 
     def forward(self, obs):
         # obs: float in [0, 255], (B, C, 84, 84)
         b = obs.shape[0]
+        if not self.shared:
+            x = obs.reshape(b, self.views, self.view_c, IMG_SIZE, IMG_SIZE) / 255.0 - 0.5
+            hs = []
+            for v, convnet in enumerate(self.convnets):
+                xv = x[:, v]  # camera v's channels [v*view_c, (v+1)*view_c)
+                if xv.is_cuda:
+                    xv = xv.contiguous(memory_format=torch.channels_last)  # as below
+                hs.append(convnet(xv).reshape(b, -1))
+            return torch.cat(hs, dim=1)  # camera-major features
         x = obs.reshape(b * self.views, self.view_c, IMG_SIZE, IMG_SIZE) / 255.0 - 0.5
         if x.is_cuda:
             # NHWC input lets cuDNN pick faster kernels (about 10-15% per update
@@ -262,21 +297,20 @@ class DrMMultiViewAgent:
                  lambda_temp, dormant_perturb_interval, min_perturb_factor,
                  max_perturb_factor, perturb_rate, num_expl_steps, stddev_type,
                  stddev_schedule, stddev_clip, expectile, use_tb, n_cams,
-                 state_dim, encoder_views=None, use_bf16=False,
-                 dormant_log_every=1000):
+                 state_dim, use_bf16=False, dormant_log_every=1000,
+                 separate_encoders=False):
         obs_shape = tuple(int(x) for x in obs_shape)
         action_shape = tuple(int(x) for x in action_shape)
         n_cams = int(n_cams)
         state_dim = int(state_dim)
-        encoder_views = n_cams if encoder_views is None else int(encoder_views)
+        separate_encoders = bool(separate_encoders)
         assert len(obs_shape) == 3 and obs_shape[1] == obs_shape[2] == IMG_SIZE, obs_shape
         assert n_cams >= 1 and obs_shape[0] % n_cams == 0, \
             f'{obs_shape[0]} channels cannot be split over {n_cams} cameras'
-        # only two layouts respect camera boundaries: one encoder over all
-        # channels (1) or one shared encoder per camera (n_cams). Anything
-        # else (e.g. 3 views of a 6-channel obs) would mix cameras' channels.
-        assert encoder_views in (1, n_cams), \
-            f'encoder_views must be 1 or n_cams={n_cams}, got {encoder_views}'
+        # separate_encoders: one conv stack per camera instead of one shared
+        # by all cameras, so it needs several cameras
+        assert not separate_encoders or n_cams >= 2, \
+            f'separate_encoders needs n_cams >= 2, got n_cams={n_cams}'
 
         # everything except device, as plain Python types (for checkpoints)
         self.init_kwargs = _plain(dict(
@@ -293,8 +327,9 @@ class DrMMultiViewAgent:
             num_expl_steps=num_expl_steps, stddev_type=stddev_type,
             stddev_schedule=stddev_schedule, stddev_clip=stddev_clip,
             expectile=expectile, use_tb=use_tb, n_cams=n_cams,
-            state_dim=state_dim, encoder_views=encoder_views,
-            use_bf16=use_bf16, dormant_log_every=dormant_log_every))
+            state_dim=state_dim, use_bf16=use_bf16,
+            dormant_log_every=dormant_log_every,
+            separate_encoders=separate_encoders))
 
         self.device = torch.device(device)
         if self.device.type == 'cuda':
@@ -317,7 +352,7 @@ class DrMMultiViewAgent:
         self.expectile = expectile
         self.n_cams = n_cams
         self.state_dim = state_dim
-        self.encoder_views = encoder_views
+        self.separate_encoders = separate_encoders
         self.use_bf16 = bool(use_bf16)
         self._bf16 = self.use_bf16 and self.device.type == 'cuda'
         self.dormant_log_every = max(1, int(dormant_log_every))
@@ -329,8 +364,9 @@ class DrMMultiViewAgent:
         self.perturb_stop_step = None  # set by the trainer; no perturbation at steps >= it
         self._num_updates = 0
 
-        # models
-        self.encoder = MultiViewEncoder(obs_shape, encoder_views).to(self.device)
+        # models (image encoder: one view per camera)
+        self.encoder = MultiViewEncoder(obs_shape, n_cams,
+                                        shared=not separate_encoders).to(self.device)
         repr_dim = self.encoder.repr_dim
         self.actor = Actor(repr_dim, action_shape, feature_dim, hidden_dim,
                            state_dim).to(self.device)
