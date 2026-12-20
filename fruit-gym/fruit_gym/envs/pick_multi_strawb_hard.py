@@ -38,6 +38,7 @@ from .reward import (
     get_privileged_info,
     init_hybrid_state,
     init_potentials,
+    init_task_records,
     rebase_potentials_after_removal,
     reset_staged_state,
     shaping_potential,
@@ -53,6 +54,44 @@ from fruit_gym.randomisers.factory import build_randomisers
 # ---------------------------
 # Utilities
 # ---------------------------
+
+FIXED_SCENE_KEYS = ("position_deviation_std", "leaf_offsets")
+
+
+def validate_fixed_scene(fixed_scene) -> dict:
+    """Check a fixed_scene override and return it with plain float lists and str leaf indices.
+
+    position_deviation_std: 3 stds (m) of the per-body placement noise of the plant pose randomiser
+      (domain_randomization.object_positions.position_deviation_std in the YAML), used for the fixed
+      scene only.  The same random draws are scaled, so only the spread of the seed-17 scene changes.
+    leaf_offsets: {leaf plant index i: (dx, dy, dz) m} added to body vine_root_leaves_<i> after the
+      plants are placed, before the reset settles the scene.
+    """
+    if not isinstance(fixed_scene, dict) or not fixed_scene:
+        raise ValueError("fixed_scene must be a non-empty dict")
+    unknown = set(fixed_scene) - set(FIXED_SCENE_KEYS)
+    if unknown:
+        raise ValueError(f"fixed_scene keys must be in {FIXED_SCENE_KEYS}, got {sorted(unknown)}")
+    out = {}
+    if "position_deviation_std" in fixed_scene:
+        std = np.asarray(fixed_scene["position_deviation_std"], dtype=float)
+        if std.shape != (3,) or not np.all(np.isfinite(std)) or np.any(std < 0):
+            raise ValueError("fixed_scene position_deviation_std must be 3 finite numbers >= 0")
+        out["position_deviation_std"] = [float(v) for v in std]
+    if "leaf_offsets" in fixed_scene:
+        offsets = fixed_scene["leaf_offsets"]
+        if not isinstance(offsets, dict):
+            raise ValueError("fixed_scene leaf_offsets must be a dict {leaf plant index: (dx, dy, dz)}")
+        out["leaf_offsets"] = {}
+        for key, value in offsets.items():
+            if isinstance(key, bool) or not str(key).isdigit():
+                raise ValueError(f"fixed_scene leaf_offsets index must be an integer >= 0, got {key!r}")
+            off = np.asarray(value, dtype=float)
+            if off.shape != (3,) or not np.all(np.isfinite(off)):
+                raise ValueError(f"fixed_scene leaf_offsets[{key!r}] must be 3 finite numbers")
+            out["leaf_offsets"][str(int(key))] = [float(v) for v in off]
+    return out
+
 
 def load_config(config_path: Union[str, Path]):
     with open(config_path, "r") as f:
@@ -96,6 +135,8 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
         potential_stem_rule: str = "nearest",
         disp_tol_m: float = 0.0,
         target_berry_grace_m: float = 0.0,
+        task_records: bool = False,
+        fixed_scene: Optional[dict] = None,
         **kwargs,
     ):
         control_dt, physics_dt, n_substeps = self._validate_timing(control_dt, physics_dt)
@@ -164,6 +205,7 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
             potential_stem_rule=potential_stem_rule,
             disp_tol_m=disp_tol_m,
             target_berry_grace_m=target_berry_grace_m,
+            task_records=task_records,
         )
         self._pending_removals = {}
         self._grasped_pending = set()
@@ -177,6 +219,21 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
         if config_path is None:
             config_path = Path(__file__).parent.parent / "configs" / "multi_strawb.yaml"
         self.cfg = load_config(config_path)
+
+        # Fixed-scene overrides (stage 1 only; the randomised scenes keep the YAML as it is)
+        self.fixed_scene = None
+        if fixed_scene is not None:
+            if randomize_domain:
+                raise ValueError("fixed_scene applies to the fixed scene only; it cannot be combined "
+                                 "with randomize_domain=True")
+            self.fixed_scene = validate_fixed_scene(fixed_scene)
+            std = self.fixed_scene.get("position_deviation_std")
+            if std is not None:
+                positions = self.cfg.get("domain_randomization", {}).get("object_positions")
+                if not positions or not positions.get("enabled", False):
+                    raise ValueError("fixed_scene position_deviation_std needs the YAML's "
+                                     "domain_randomization.object_positions to be enabled")
+                positions["position_deviation_std"] = list(std)  # read back by environment_fingerprint
         a_cfg = self.cfg.get("domain_randomization", {}).get("action_scale", {})
         m = float(a_cfg.get("mult", 0.0))
         self._as_enabled = bool(a_cfg.get("enabled", False))
@@ -537,6 +594,19 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
                     plan = self._refresh_viewer_gpu_assets(viewer, built_from)
                     self._pending_texture_sync.append((viewer_key, viewer, built_from, plan))
 
+    def _apply_leaf_offsets(self) -> None:
+        """Move the leaf plants of the fixed scene by fixed_scene["leaf_offsets"] (after the pose
+        randomiser placed them, before the reset settles the scene)."""
+        offsets = (self.fixed_scene or {}).get("leaf_offsets")
+        if not offsets:
+            return
+        for index, offset in offsets.items():
+            name = f"vine_root_leaves_{index}"
+            bid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, name)
+            if bid < 0:
+                raise ValueError(f"fixed_scene leaf_offsets: the scene has no body {name!r}")
+            self.model.body_pos[bid] += np.asarray(offset, dtype=float)
+
     def _reset_episode_state(self) -> None:
         self.prev_action = np.zeros(self.action_space.shape, dtype=np.float32)
         self.grasp = -1.0
@@ -555,6 +625,8 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
         self._prev_phi_red = 0.0
         self._prev_phi_align = 0.0
         self._prev_phi_inbox = 0.0
+        self._progress_best = None  # task records (potential_v3pro); set by init_task_records
+        self._ready_best = {}
         reset_staged_state(self)
         self.current_privileged_info = None
 
@@ -731,6 +803,7 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
                         # ctx must land in this env's context, not another env's.
                         ctx = self._offscreen_viewer().con
                     r.apply(spec=None, model=self.model, data=self.data, rng=rng, ctx=ctx)
+            self._apply_leaf_offsets()
             self._sync_viewer_textures()
 
             self.data.qvel[:] = 0
@@ -816,6 +889,8 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
                 # Start the shaping from the potentials of the actual initial state;
                 # starting from 0 put a spurious -Phi(s0) term on the first step.
                 init_potentials(self, priv)
+            if self.reward_cfg.task_records:
+                init_task_records(self)
             if self.reward_cfg.reward_type == "hybrid":
                 init_hybrid_state(self)  # stem rest positions of the settled scene
             if self.include_privileged_obs:

@@ -243,6 +243,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     cameras = args.cameras or meta.get("cameras") or list(CAMERAS)
     physics_dt = args.physics_dt if args.physics_dt is not None else env_kwargs.get("physics_dt", 0.001)
     episode_limit = args.episode_limit or meta.get("env_config", {}).get("episode_limit") or 1000
+    scene = meta.get("env_config", {}).get("scene", "original")  # the run's stage-1 scene; ignored with DR
     video_episodes = args.episodes if args.video_episodes is None else min(args.video_episodes, args.episodes)
     config = TrainEnvConfig(
         seed=args.seed,
@@ -252,6 +253,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         randomize_domain=args.randomize_domain,
         reward_mode=args.reward_mode,
         physics_dt=physics_dt,
+        scene=scene,
     )
 
     out_dir = (args.out_dir or _default_out_dir(checkpoint)).resolve()
@@ -308,6 +310,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         episode_reward=EPISODE_REWARD_DEFINITION,  # what "return" / mean_return sum (student_rl/returns.py)
         randomize_domain=args.randomize_domain,
         episode_limit=int(episode_limit),
+        scene=scene,
         env_kwargs=config.env_kwargs(),
         environment=fingerprint,
         video={"files": files.videos, "size": list(args.video_size), "codec": args.codec,

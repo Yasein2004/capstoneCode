@@ -28,7 +28,8 @@ def _checkpoint_env_kwargs(checkpoint) -> dict:
         meta = torch.load(checkpoint, map_location="cpu", weights_only=True).get("meta", {})
     except Exception:  # noqa: BLE001 - not a format-2 checkpoint; the plug-in reports that properly
         return {}
-    return dict(meta.get("env_kwargs", {}), cameras=meta.get("cameras"))
+    return dict(meta.get("env_kwargs", {}), cameras=meta.get("cameras"),
+                scene=meta.get("env_config", {}).get("scene", "original"))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -53,6 +54,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         randomize_domain=args.randomize_domain,
         reward_mode="dense",
         physics_dt=physics_dt,
+        scene=recorded.get("scene", "original"),  # the run's stage-1 scene; ignored with --randomize-domain
     )
     env = make_train_env(config)
     try:

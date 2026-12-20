@@ -257,3 +257,24 @@ def test_plugin_rejects_what_the_official_evaluator_cannot_reproduce(tmp_path, m
                                   meta={"cameras": ["wrist1"], "env_kwargs": {"physics_dt": 0.002}})
     with pytest.raises(ValueError, match="physics_dt"):
         drm_agent.create_agent(obs_space, act_space, seed=0, checkpoint=str(path2))
+
+
+def test_plugin_warns_when_the_checkpoint_used_a_fixed_scene_the_official_evaluator_cannot_build(tmp_path):
+    """student_rl.evaluate builds the original fixed scene (or randomised ones): a run trained on another
+    stage-1 scene (env kwarg fixed_scene, e.g. x02_bush) still loads, with a warning pointing to evaluate_multicam."""
+    from student_rl.algorithms import drm_agent
+
+    obs_space, act_space = _spaces(("wrist1",), single_image=True)
+    path = tmp_path / "x02.pt"
+    meta = {"cameras": ["wrist1"], "env_config": {"scene": "x02_bush"},
+            "env_kwargs": {"physics_dt": 0.001, "fixed_scene": {"position_deviation_std": [0.02, 0.06, 0.06]}}}
+    checkpointing.save_checkpoint(path, step=50, episode=1, agent=_agent(("wrist1",)), meta=meta)
+    with pytest.warns(UserWarning, match="x02_bush.*evaluate_multicam"):
+        drm_agent.create_agent(obs_space, act_space, seed=0, checkpoint=str(path))
+    path2 = tmp_path / "orig.pt"  # the original scene (or a randomised run): no fixed_scene, no warning
+    checkpointing.save_checkpoint(path2, step=50, episode=1, agent=_agent(("wrist1",)),
+                                  meta={"cameras": ["wrist1"], "env_kwargs": {"physics_dt": 0.001}})
+    import warnings as _w
+    with _w.catch_warnings():
+        _w.simplefilter("error")
+        drm_agent.create_agent(obs_space, act_space, seed=0, checkpoint=str(path2))

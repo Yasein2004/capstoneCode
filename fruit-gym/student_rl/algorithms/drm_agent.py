@@ -88,6 +88,13 @@ def create_agent(observation_space, action_space, seed, checkpoint=None):
         if abs(physics_dt - 0.001) > 1e-12:
             raise ValueError(f"checkpoint was trained with physics_dt={physics_dt}; student_rl.evaluate uses 0.001. "
                              "Use `python -m student_rl.evaluate_multicam`, which reads it from the checkpoint")
+        if meta.get("env_kwargs", {}).get("fixed_scene") is not None:
+            # a warning, not an error: with --randomize-domain the fixed scene does not matter
+            scene = meta.get("env_config", {}).get("scene", "?")
+            warnings.warn(f"checkpoint was trained on the stage-1 scene {scene!r}; student_rl.evaluate builds the "
+                          "original fixed scene (or randomised scenes with --randomize-domain). For the run's own "
+                          "scene use `python -m student_rl.evaluate_multicam`, which reads it from the checkpoint",
+                          stacklevel=2)
         image_shape = observation_space["image"].shape
     expected = tuple(ckpt["agent_kwargs"]["obs_shape"])
     if (image_shape[2] * len(cameras), image_shape[0], image_shape[1]) != expected:

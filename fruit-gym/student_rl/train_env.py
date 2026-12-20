@@ -22,8 +22,33 @@ from .env_factory import ENV_ID, STATE_KEYS, STATE_SIZE, _InitialSeed
 
 CAMERAS = ("wrist1", "wrist2")
 REWARD_MODES = ("dense", "potential", "staged", "hybrid", "potential_v2", "potential_v3", "potential_v3b",
-                "potential_v3ve")
-POTENTIAL_MODES = ("potential", "potential_v2", "potential_v3", "potential_v3b", "potential_v3ve")
+                "potential_v3ve", "potential_v3pro")
+POTENTIAL_MODES = ("potential", "potential_v2", "potential_v3", "potential_v3b", "potential_v3ve",
+                   "potential_v3pro")
+# The stage-1 fixed scene (randomize_domain False). Domain-randomised scenes never use these overrides.
+# Runs store the scene NAME and --resume / the evaluators read this registry again, so never edit a
+# scene that runs used: add a new name (tests/test_fixed_scene.py pins x02_bush).
+# "original": the seed-17 scene of the YAML as it is (every run before 2026-12-19).
+# "x02_bush": the same seed-17 draws with the plants' per-body depth (x) spread 0.06 -> 0.02 m, which
+#   moves the deep ripe fruit 18 and 26 4-10 cm toward where v3 parked after its second pick, and the
+#   five leaf plants moved (offsets in m, added to vine_root_leaves_<i> before the reset settles) into one
+#   bush around the fruit: after the settle no leaf hides any part of a berry or ripe stem from the wrist
+#   cameras, and no leaf touches a plant (analysis archive dec18_depth_spread_check, dec19_leaf_layout).
+SCENES: dict[str, dict | None] = {
+    "original": None,
+    "x02_bush": {
+        "position_deviation_std": [0.02, 0.06, 0.06],
+        "leaf_offsets": {
+            "0": [-0.02, 0.0, 0.06],
+            # L1: the approved layout's (0.0827, -0.1543, 0.0744) settled 4.5 cm off and onto fruit 29's vine
+            # in the reset settle; this one settles 3 cm from the approved spot, touching nothing
+            "1": [0.1089, -0.1553, 0.0472],
+            "2": [0.0, -0.06000000000000008, 0.04],
+            "3": [0.02, -0.03, -0.06],
+            "4": [-0.02, -0.12000000000000005, 0.07],
+        },
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -55,9 +80,15 @@ class TrainEnvConfig:
     #   the nearest-stem distance, offset and id (r_red, the privileged observation, r_attempt_close's
     #   3 cm, the 5 cm r_col grace), r_in_box and r_green_in_box_penalty stay on the stem centres, and
     #   the pick credit is unchanged.
+    # "potential_v3pro": potential_v3 unchanged plus two task terms that pay only new records
+    #   (RewardConfig.task_records): r_progress, 100 per metre of new best min_i(d_i + rho_i) to the
+    #   ripe stems still to pick (not while empty jaws are closed; restarts at each pick), and r_ready,
+    #   up to 10 per ripe fruit per episode for bringing its stem, alone and clean, between open jaws.
     reward_mode: str = "potential"
     reward_scales: dict[str, float] = field(default_factory=dict)
     physics_dt: float = 0.001
+    # stage-1 fixed scene (SCENES); ignored with randomize_domain
+    scene: str = "original"
 
     def __post_init__(self) -> None:
         cams = tuple(self.cameras)
@@ -66,6 +97,8 @@ class TrainEnvConfig:
             raise ValueError(f"cameras must be a non-empty subset of {CAMERAS}, got {cams}")
         if self.reward_mode not in REWARD_MODES:
             raise ValueError(f"reward_mode must be one of {REWARD_MODES}")
+        if self.scene not in SCENES:
+            raise ValueError(f"scene must be one of {tuple(SCENES)}")
         if self.episode_limit <= 0 or self.resolution <= 0 or self.seed < 0:
             raise ValueError("seed must be >= 0, episode_limit and resolution > 0")
 
@@ -88,19 +121,24 @@ class TrainEnvConfig:
             physics_dt=float(self.physics_dt),
         )
         scales = dict(self.reward_scales)
-        if self.reward_mode in ("potential_v2", "potential_v3", "potential_v3b", "potential_v3ve"):
+        if self.reward_mode in ("potential_v2", "potential_v3", "potential_v3b", "potential_v3ve", "potential_v3pro"):
             # the trainer does not forward reward_scales, so the mode carries its r_grasp here
             kwargs["potential_stem_rule"] = "min_d_plus_rho"
             if self.reward_mode == "potential_v3ve":
                 kwargs["potential_stem_rule"] = "min_d_plus_rho_vine_end"
             r_grasp = 100.0 if self.reward_mode == "potential_v3b" else 50.0
             scales = {"r_grasp": r_grasp, **scales}  # explicit reward_scales still win
-        if self.reward_mode in ("potential_v3", "potential_v3b", "potential_v3ve"):
+        if self.reward_mode in ("potential_v3", "potential_v3b", "potential_v3ve", "potential_v3pro"):
             kwargs["shaping_gamma"] = 1.0 if self.reward_mode == "potential_v3b" else 0.992
             kwargs["disp_tol_m"] = 0.025
             kwargs["target_berry_grace_m"] = 0.05
+        if self.reward_mode == "potential_v3pro":
+            kwargs["task_records"] = True
         if scales:
             kwargs["reward_scales"] = {k: float(v) for k, v in scales.items()}
+        fixed_scene = SCENES[self.scene]
+        if fixed_scene is not None and not self.randomize_domain:
+            kwargs["fixed_scene"] = json.loads(json.dumps(fixed_scene))  # a copy; the registry stays as it is
         return kwargs
 
     def to_dict(self) -> dict[str, Any]:

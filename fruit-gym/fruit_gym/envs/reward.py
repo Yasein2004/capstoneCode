@@ -34,12 +34,25 @@ class RewardConfig:
     #   that fruit's own berry alone is not a collision (r_col only; held_fruit_ids is unchanged).
     disp_tol_m: float = 0.0
     target_berry_grace_m: float = 0.0
+    # Task records of potential_v3pro (see _task_record_terms); False (the default) leaves the reward
+    # and its info keys exactly as before.  Two TASK terms (not shaping), each paid once per gain:
+    # r_progress (scale 100 per metre): a new best-so-far of min_i(d_i + rho_i) to the centres of the
+    #   ripe stems not yet credited, not paid while empty jaws are closed (the record still moves);
+    #   the record restarts at each credit.
+    # r_ready (scale 10 per ripe fruit and episode): a new best-so-far, below 3 cm, of the gap between
+    #   a ripe stem and the open gripper box, while no unripe stem and no other ripe stem is in the box
+    #   and that fruit's berry is within the 5 cm credit gate.
+    task_records: bool = False
 
     def __post_init__(self) -> None:
         if self.potential_stem_rule not in POTENTIAL_STEM_RULES:
             raise ValueError(f"potential_stem_rule must be one of {POTENTIAL_STEM_RULES}")
         if self.potential_stem_rule != "nearest" and not self.use_potential_rewards:
             raise ValueError("potential_stem_rule only applies with use_potential_rewards=True")
+        if not isinstance(self.task_records, (bool, np.bool_)):
+            raise ValueError("task_records must be True or False")
+        if self.task_records and not self.use_potential_rewards:
+            raise ValueError("task_records only applies with use_potential_rewards=True")
         for name in ("disp_tol_m", "target_berry_grace_m"):
             value = getattr(self, name)
             if isinstance(value, bool) or not np.isfinite(value) or value < 0:
@@ -109,6 +122,12 @@ class RewardConfig:
                 "r_gripper": 0.0,
                 "r_alive": 0.05,
             }
+            if self.task_records:
+                # 100 = r_red's scale: a new-record step pays what the raw shaping pays for it.
+                # 10 = r_grasp 50 / 5: the most an open, clean arrival at one stem can earn, well below
+                # the value of closing there.
+                d["r_progress"] = 100.0
+                d["r_ready"] = 10.0
         else:
             d = {
                 "r_grasp": 8.0,
@@ -694,6 +713,97 @@ def init_hybrid_state(env) -> None:
 
 
 # -----------------------
+# Task records (potential_v3pro, RewardConfig.task_records)
+# -----------------------
+
+_READY_START_M = 0.03                # m: r_ready's record starts here (r_attempt_close's 3 cm radius)
+_BOX_HALF = np.array([0.0205, 0.0, 0.019])  # half-extents of _in_box (y: half the live jaw distance)
+_CREDIT_GATE_M = 0.05                # m: berry motion past which compute_reward gives no grasp credit
+
+
+def _active_d_plus_rho(env) -> float:
+    """min over the ripe stems not yet credited of d + rho, measured to the stem centre exactly as
+    potential_v3's shaping (d = |c - p_tcp|, rho = |(c - p_tcp) . y_pinch|); 0 when none is left."""
+    tcp = env.data.site("long_pinch").xpos
+    gripper_y = env.data.site("pinch").xmat.reshape(3, 3)[:, 1]
+    best = None
+    for rid in _active_ripe_ids(env):
+        pos = _stem_pos(env, rid)
+        if pos is None:
+            continue
+        vec = pos - tcp
+        s = float(np.linalg.norm(vec)) + float(abs(np.dot(vec, gripper_y)))
+        best = s if best is None else min(best, s)
+    return 0.0 if best is None else best
+
+
+def _box_gaps(env, rids) -> dict:
+    """Distance (m) from each stem centre to the gripper box of _in_box; exactly 0 iff _in_box is true."""
+    left, right = env.data.site("left_pinch").xpos, env.data.site("right_pinch").xpos
+    origin = (left + right) / 2
+    R = env.data.site("long_pinch").xmat.reshape(3, 3)
+    half = _BOX_HALF.copy()
+    half[1] = np.linalg.norm(left - right) / 2
+    gaps = {}
+    for rid in rids:
+        pos = _stem_pos(env, rid)
+        if pos is not None:
+            gaps[rid] = float(np.linalg.norm(np.maximum(np.abs(R.T @ (pos - origin)) - half, 0.0)))
+    return gaps
+
+
+def init_task_records(env) -> None:
+    """Start the records of RewardConfig.task_records from the actual initial state (after a reset)."""
+    env._progress_best = _active_d_plus_rho(env)
+    env._ready_best = {}
+
+
+def _task_record_terms(env, priv: dict, credited_now: bool) -> tuple[float, float]:
+    """Unscaled (r_progress, r_ready) for this step, after the grasp logic (a fruit credited now is
+    no longer active).  Both only ever pay a new best-so-far, so cycling, hovering and retreating and
+    coming back earn nothing after the first visit.
+
+    r_progress (m): best - S, S = min_i(d_i + rho_i) over the active ripe stems.  Paid as 0 while the
+      jaws read "closed" and no credited fruit awaits removal (travel with empty closed jaws), but the
+      record still moves.  At a credit the record restarts at S of the remaining fruit and pays 0, so a
+      pick is never taxed when the next fruit is farther away.
+    r_ready (fraction of one fruit's budget): with the jaws fully "open" and no unripe stem in the box,
+      for each active ripe fruit whose berry is within the credit gate and with no OTHER active ripe stem
+      in the box, a new low g of its stem's gap to the box (start 3 cm) pays (best - g) / 3 cm; g = 0 is
+      the stem between the open fingers.  At most 1 per fruit per episode.
+    """
+    s = _active_d_plus_rho(env)
+    best = getattr(env, "_progress_best", None)
+    if best is None or credited_now:
+        env._progress_best = s
+        r_progress = 0.0
+    else:
+        closed = np.array_equal(env.gripper_vec, env.gripper_dict["closed"])
+        gate = 0.0 if (closed and not getattr(env, "_pending_removals", None)) else 1.0
+        r_progress = max(0.0, best - s) * gate
+        env._progress_best = min(best, s)
+
+    r_ready = 0.0
+    if np.array_equal(env.gripper_vec, env.gripper_dict["open"]) and priv["green_stems_in_box_count"] == 0:
+        gaps = _box_gaps(env, _active_ripe_ids(env))
+        records = getattr(env, "_ready_best", None)
+        if records is None:
+            records = env._ready_best = {}
+        for rid, g in gaps.items():
+            if any(other == 0.0 for o, other in gaps.items() if o != rid):
+                continue
+            cur = _fruit_rep_pos(env, rid)
+            init = env.red_positions.get(rid, cur)
+            if cur is None or init is None or np.linalg.norm(cur - init) >= _CREDIT_GATE_M:
+                continue
+            m = records.get(rid, _READY_START_M)
+            if g < m:
+                r_ready += (m - g) / _READY_START_M
+                records[rid] = g
+    return float(r_progress), float(r_ready)
+
+
+# -----------------------
 # Main reward
 # -----------------------
 
@@ -796,6 +906,9 @@ def compute_reward(env, action: np.ndarray) -> tuple[float, dict]:
             env._unripe_fruits_picked = getattr(env, "_unripe_fruits_picked", 0) + 1
             env._grasped_unripe_pending.add(unripe_gid)
 
+    if cfg.task_records:  # potential_v3pro; after the grasp logic, so a fruit credited now is excluded
+        r_progress, r_ready = _task_record_terms(env, priv, credited_now=r_grasp > 0)
+
     r_alive = -1.0
 
     if cfg.reward_type in ("staged", "hybrid"):
@@ -835,6 +948,9 @@ def compute_reward(env, action: np.ndarray) -> tuple[float, dict]:
     }
     if cfg.reward_type == "hybrid":
         rewards["r_shaping"] = r_shaping
+    if cfg.task_records:
+        rewards["r_progress"] = r_progress
+        rewards["r_ready"] = r_ready
     rewards = {k: v * scales[k] for k, v in rewards.items()}
     reward = float(np.clip(sum(rewards.values()), -1e4, 1e4))
     success = (len(getattr(env, "red_blocks", [])) == 0)

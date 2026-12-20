@@ -57,8 +57,8 @@ from student_rl import checkpointing
 from student_rl.drm_adapter import FruitGymWrapper
 from student_rl.env_factory import STATE_KEYS, STATE_SIZE
 from student_rl.returns import EPISODE_REWARD_DEFINITION, task_reward
-from student_rl.train_env import (CAMERAS, POTENTIAL_MODES, REWARD_MODES, TrainEnvConfig, environment_fingerprint,
-                                  make_train_env)
+from student_rl.train_env import (CAMERAS, POTENTIAL_MODES, REWARD_MODES, SCENES, TrainEnvConfig,
+                                  environment_fingerprint, make_train_env)
 from student_rl.third_person import TRAINING_VIDEO_SIZE, LiveView
 from replay_buffer import ReplayBufferStorage, make_replay_loader  # DrM/
 from logger import Logger                                          # DrM/
@@ -81,6 +81,8 @@ REWARD_TERMS = (
 # Logged only in hybrid runs, so the CSV columns of runs in the other modes (and their
 # --resume) stay as they were.
 HYBRID_TERMS = ("r_shaping",)
+# Logged only in potential_v3pro runs (RewardConfig.task_records), for the same reason.
+TASK_RECORD_TERMS = ("r_progress", "r_ready")
 
 
 # ============================================================
@@ -96,10 +98,16 @@ class Config:
     # environment (student_rl.train_env.TrainEnvConfig)
     cameras: tuple = CAMERAS                 # ("wrist1",) for one camera
     resolution: int = 84                     # the encoder is built for 84x84
-    episode_limit: int = 2500                # same as the evaluator default
+    # 2000 since 2026-12-19 (v3/v3b/v3ve ran 2500): keeps 386 of the 388 picks of those runs' stored
+    # episodes, 25% more episodes per step than 2500, evaluations stay on 20k multiples. evaluate.py and
+    # evaluate_multicam default to 1000 (pass --episode-limit); evaluate_record uses the run's own limit.
+    episode_limit: int = 2000
     randomize_domain: bool = False          # stage 1: fixed scene; stage 2: --randomize-domain
     reward_mode: str = "dense"           # potential-based shaping; "dense" = evaluator reward
     physics_dt: float = 0.001
+    # stage-1 fixed scene (student_rl.train_env.SCENES); --randomize-domain ignores it. Runs saved
+    # before this field existed resume with "original" (Config.from_dict).
+    scene: str = "x02_bush"
     reward_scale: float = 1.0                # constant factor on the reward stored in replay
 
     # schedule (all counts are environment steps; action_repeat is 1)
@@ -181,6 +189,7 @@ class Config:
         assert self.resolution == 84, "the encoder is built for 84x84 images"
         assert set(self.cameras) <= set(CAMERAS) and len(set(self.cameras)) == len(self.cameras) > 0
         assert self.reward_mode in REWARD_MODES
+        assert self.scene in SCENES, f"scene must be one of {tuple(SCENES)}"
         assert self.num_seed_frames >= self.episode_limit, \
             "the seed phase must finish at least one episode (replay is written per episode)"
         assert self.num_expl_steps >= self.num_seed_frames, "random exploration should cover the seed phase"
@@ -203,7 +212,7 @@ class Config:
         return TrainEnvConfig(
             seed=self.seed, episode_limit=self.episode_limit, cameras=self.cameras,
             resolution=self.resolution, randomize_domain=self.randomize_domain,
-            reward_mode=self.reward_mode, physics_dt=self.physics_dt,
+            reward_mode=self.reward_mode, physics_dt=self.physics_dt, scene=self.scene,
         )
 
     def agent_kwargs(self, obs_shape, action_shape) -> dict:
@@ -230,6 +239,7 @@ class Config:
     @classmethod
     def from_dict(cls, d: dict) -> "Config":
         names = {f.name for f in fields(cls)}
+        d = {"scene": "original", **d}  # saved before the scene option: those runs used the original scene
         cfg = cls(**{k: v for k, v in d.items() if k in names})
         cfg.cameras = tuple(cfg.cameras)
         return cfg
@@ -243,7 +253,8 @@ class Workspace:
     def __init__(self, cfg: Config, run_dir: Path, purge_step: int | None = None, live: bool = False):
         self.cfg = cfg
         self.run_dir = run_dir
-        self.reward_terms = REWARD_TERMS + (HYBRID_TERMS if cfg.reward_mode == "hybrid" else ())
+        self.reward_terms = (REWARD_TERMS + (HYBRID_TERMS if cfg.reward_mode == "hybrid" else ())
+                             + (TASK_RECORD_TERMS if cfg.reward_mode == "potential_v3pro" else ()))
         self.device = checkpointing.default_device() if cfg.device == "cuda" else torch.device(cfg.device)
         utils.set_seed_everywhere(cfg.seed)
 
@@ -668,6 +679,9 @@ def parse_args(argv=None):
     ap.add_argument("--cameras", nargs="+", choices=CAMERAS)
     ap.add_argument("--randomize-domain", action="store_true", help="randomized scenes (stage 2)")
     ap.add_argument("--reward-mode", choices=REWARD_MODES)
+    ap.add_argument("--scene", choices=tuple(SCENES),
+                    help="stage-1 fixed scene of a new run (default x02_bush; 'original' = the scene of the "
+                         "runs before 2026-12-19); fixed for the run")
     ap.add_argument("--physics-dt", type=float)
     ap.add_argument("--update-every", type=int, dest="update_every_steps")
     ap.add_argument("--separate-encoders", action="store_true", default=None,
@@ -761,7 +775,7 @@ def main(argv=None) -> None:
         ckpt_path = run_dir / "checkpoint.pt"
         if not ckpt_path.is_file():
             raise SystemExit(f"no checkpoint.pt in {run_dir}")
-        for name in ("cameras", "reward_mode", "physics_dt", "separate_encoders", "seed", "tag"):
+        for name in ("cameras", "reward_mode", "scene", "physics_dt", "separate_encoders", "seed", "tag"):
             if getattr(args, name, None) is not None:
                 raise SystemExit(f"--{name.replace('_', '-')} cannot change on --resume")
         if args.smoke:
@@ -793,6 +807,8 @@ def main(argv=None) -> None:
             cfg.num_eval_episodes = 5
         if args.reward_mode:
             cfg.reward_mode = args.reward_mode
+        if args.scene:
+            cfg.scene = args.scene
         if args.physics_dt:
             cfg.physics_dt = args.physics_dt
         if args.separate_encoders:
