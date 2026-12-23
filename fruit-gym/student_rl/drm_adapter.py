@@ -82,8 +82,8 @@ class FruitGymWrapper:
         self._obs_shape = (c * len(self.cameras), h, w)
         self._state_dim = int(space["state"].shape[0])
 
-    def reset(self, seed=None) -> TimeStep:
-        observation, info = self.env.reset(seed=seed)
+    def reset(self, seed=None, options=None) -> TimeStep:
+        observation, info = self.env.reset(seed=seed, **({} if options is None else {"options": options}))
         pixels, state = observation_to_arrays(observation, self.cameras)
         return TimeStep(pixels, state, 0.0, 1.0, "first",
                         np.zeros(self.env.action_space.shape, dtype=np.float32), info)

@@ -67,6 +67,11 @@ class PoseRandomiser(Randomiser):
         If substring is present in a body name, apply leaves_z_offset after translation.
     leaves_z_offset
         Fixed additional z-lift for leaves-tagged bodies (after translations).
+    places_centre, places_plants
+        Places of the stage-1 scene: its base translation, and the offsets of its fruit plants in units
+        of dev_std (one row per plant).  With them an episode can ask for places nearer to that scene:
+        env.reset(options={"places": w}) with w from 0 (the places of that scene) to 1 (fully random,
+        the default).  The plants stay as far apart as with w = 1.
     """
 
     affects_spec = False
@@ -88,6 +93,8 @@ class PoseRandomiser(Randomiser):
         # Leaves nicety:
         leaves_tag: str = "leaves",
         leaves_z_offset: float = 0.06,
+        places_centre: Sequence[float] | None = None,
+        places_plants: Sequence[Sequence[float]] | None = None,
     ):
         self.prefix = str(name_prefix)
 
@@ -106,11 +113,26 @@ class PoseRandomiser(Randomiser):
         self.leaves_tag = leaves_tag
         self.leaves_z_offset = float(leaves_z_offset)
 
+        self.places_centre = None if places_centre is None else np.asarray(places_centre, dtype=float)
+        self.places_plants = np.asarray(places_plants if places_plants is not None else [], dtype=float).reshape(-1, 3)
+        self.options = () if self.places_centre is None else ("places",)
+        self.places = 1.0
+
+    def begin_episode(self, options: dict) -> None:
+        self.places = float(options.get("places", 1.0))
+        if not 0.0 <= self.places <= 1.0:
+            raise ValueError(f"places must be 0 to 1, got {self.places}")
+
+    def episode_stats(self) -> dict:
+        return {"places": self.places} if self.options else {}
+
     # --------------------------------------------------------------------- #
 
     def apply(self, *, spec, model, data, rng, ctx=None):
         # ---- sample the episode-wise shared base translation (cluster center)
         base_shift = rng.uniform(self.pos_lo, self.pos_hi)
+        if self.places < 1.0:
+            base_shift = self.places_centre + self.places * (base_shift - self.places_centre)
 
         # ---- sample a shared base rotation (optional)
         q_base = None
@@ -121,6 +143,7 @@ class PoseRandomiser(Randomiser):
             q_base = _axis_angle_to_quat(axis_b, angle_b)
 
         # ---- apply to each matching body
+        fruit_plant = 0
         for bid in range(model.nbody):
             name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, bid) or ""
             if not name.startswith(self.prefix):
@@ -128,6 +151,11 @@ class PoseRandomiser(Randomiser):
 
             # ----- position: base shift + per-body deviation (Normal)
             deviation = rng.normal(loc=0.0, scale=self.dev_std, size=3)
+            if not (self.leaves_tag and self.leaves_tag in name):
+                if self.places < 1.0 and fruit_plant < len(self.places_plants):
+                    fixed = self.dev_std * self.places_plants[fruit_plant]
+                    deviation = self.places * deviation + np.sqrt(1.0 - self.places ** 2) * fixed
+                fruit_plant += 1
             model.body_pos[bid] += base_shift + deviation
 
             # Leaves get an extra z-lift

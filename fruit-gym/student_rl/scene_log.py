@@ -1,0 +1,128 @@
+"""scenes.csv: one row per episode of a randomised run, and a short progress report from it.
+
+Every training episode of stage 2 has another scene, and the scenes get harder during the easy start
+(student_rl/easy_start.py). The picks alone therefore do not show whether the agent learns: this file
+says how hard each episode was. Evaluation episodes are always fully random; their rows (split "eval")
+compare over the whole run.
+
+    python fruit-gym/student_rl/scene_log.py fruit-gym/student_rl/runs/<run>      # the progress so far
+
+The report only reads the csv files, so it can run next to the training.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+from pathlib import Path
+
+FILE = "scenes.csv"
+COLUMNS = (
+    "frame",               # training step at the end of the episode (split eval: step of the evaluation)
+    "split", "episode",    # train: number of the training episode; eval: number within the evaluation
+    "seed",                # reset seed of the scene
+    "places",              # share of the full range of the places (easy start), 1 = fully random
+    "random_look", "background",
+    "fruit_plants", "berries", "ripe",                    # at the start of the episode
+    "leaf_plants", "leaf_plants_hidden", "leaf_move_cm",  # the largest shift that uncovered the fruit
+    "attempts",            # scenes drawn until one could be used
+    "steps", "ripe_picked", "unripe_picked",
+)
+
+
+def scene_facts(env, seed: int) -> dict:
+    """What the scene that `env` has just reset to looks like."""
+    u = env.unwrapped
+    # scenes without the easy start's options (multi_strawb.yaml) are always fully random
+    stats = {"places": 1.0, "random_look": True, **getattr(u, "_last_reset_stats", {})}
+    ripe, green = list(getattr(u, "red_blocks", [])), list(getattr(u, "green_blocks", []))
+    plants = {int(u.model.body_rootid[u.fruit_instances[i].fruit_body]) for i in (*ripe, *green)}
+    return {"seed": seed, "places": stats["places"], "random_look": int(stats["random_look"]),
+            "background": stats.get("background", ""), "fruit_plants": len(plants), "berries": len(ripe) + len(green),
+            "ripe": len(ripe), **{k: stats.get(k, "") for k in ("leaf_plants", "leaf_plants_hidden", "leaf_move_cm",
+                                                               "attempts")}}
+
+
+class SceneLog:
+    """Appends rows to scenes.csv. The file stays open, so that Excel can open it only read-only. If it
+    cannot be opened at all, the training goes on: the rows wait and are written with the next ones."""
+
+    def __init__(self, run_dir: Path):
+        self.path = Path(run_dir) / FILE
+        self._file = None
+        self._waiting: list[dict] = []
+        self._warned = False
+
+    def write(self, rows: list[dict]) -> None:
+        self._waiting += rows
+        try:
+            if self._file is None:
+                self._file = self.path.open("a", newline="")
+            writer = csv.DictWriter(self._file, fieldnames=COLUMNS, restval="", extrasaction="ignore")
+            if self._file.tell() == 0:
+                writer.writeheader()
+            writer.writerows(self._waiting)
+            self._file.flush()
+            self._waiting, self._warned = [], False
+        except OSError as exc:
+            if not self._warned:
+                print(f"warning: {FILE} cannot be written now ({exc}); its rows are kept for later")
+                self._warned = True
+
+
+# ------------------------------------------------------------------------------------- report
+def _share(rows: list[dict]) -> str:
+    """'12 of 40 (30%)': episodes with at least one ripe pick."""
+    if not rows:
+        return "-"
+    n = sum(float(r["ripe_picked"]) >= 1 for r in rows)
+    return f"{n} of {len(rows)} ({100 * n / len(rows):.0f}%)"
+
+
+def _picked(rows: list[dict]) -> str:
+    """Ripe fruit picked out of all ripe fruit of these scenes."""
+    ripe = sum(float(r["ripe"]) for r in rows)
+    return f"{100 * sum(float(r['ripe_picked']) for r in rows) / ripe:.0f}%" if ripe else "-"
+
+
+def report(run_dir: Path, per: int = 50_000) -> str:
+    with (Path(run_dir) / FILE).open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    train = [r for r in rows if r["split"] == "train"]
+    lines = ["Training episodes with at least one ripe pick (the scenes get harder until about step 760,000):",
+             f"{'steps':>19} {'places':>7} {'random look':>12} {'normal look':>16} {'random look':>16} {'ripe picked':>12}"]
+    blocks = sorted({(int(float(r["frame"])) - 1) // per for r in train})
+    for b in blocks:
+        part = [r for r in train if (int(float(r["frame"])) - 1) // per == b]
+        looks = [r for r in part if r["random_look"] == "1"]
+        places = sum(float(r["places"]) for r in part) / len(part)
+        lines.append(f"{b * per:>9,}-{(b + 1) * per:>9,} {100 * places:>6.0f}% "
+                     f"{100 * len(looks) / len(part):>11.0f}% {_share([r for r in part if r['random_look'] != '1']):>16} "
+                     f"{_share(looks):>16} {_picked(part):>12}")
+    last = train[-100:]
+    lines += ["", f"Last {len(last)} training episodes with a ripe pick: {_share(last)}, ripe fruit picked: {_picked(last)}",
+              f"  normal look: {_share([r for r in last if r['random_look'] != '1'])}, "
+              f"random look: {_share([r for r in last if r['random_look'] == '1'])}",
+              "", "Evaluations (always the same fully random scenes; 0 picks are normal in the first ones):"]
+    evals = [r for r in rows if r["split"] == "eval"]
+    for frame in sorted({int(float(r["frame"])) for r in evals}):
+        part = [r for r in evals if int(float(r["frame"])) == frame]
+        lines.append(f"  step {frame:>9,}: episodes with a ripe pick {_share(part)}, ripe fruit picked {_picked(part)}")
+    if not evals:
+        lines.append("  none yet")
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Progress of a randomised training run, from its scenes.csv.")
+    parser.add_argument("run", type=Path, help="run directory")
+    parser.add_argument("--per", type=int, default=50_000, help="steps per line")
+    args = parser.parse_args(argv)
+    if not (args.run / FILE).is_file():
+        parser.error(f"no {FILE} in {args.run} (only randomised runs since 2026-12-23 have one)")
+    print(report(args.run, args.per))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -4,9 +4,10 @@ It plays the checkpoint like student_rl.evaluate_multicam does: the environment 
 the checkpoint (cameras, physics_dt), episode i resets with seed + i, actions are checked
 and the picks are counted the same. The reward shown and logged is the one the run was trained
 with, so in the run's own scene it compares with the run's eval.csv (not with --ripe-fruits or
---green-fruits: other scenes give other rewards); --reward-mode picks another ('dense' is the reward
-of the other evaluators: it loses points on nearly every step, so it is very negative even in a
-successful episode). The episode limit is the run's own (2000 steps; 2500 in runs before
+--green-fruits: other scenes give other rewards); for a run trained with --randomize-domain the scenes
+of its eval.csv are --randomize-domain --seed 100000 --episodes 5. --reward-mode picks another reward
+('dense' is the one of the other evaluators: it loses points on nearly every step, so it is very
+negative even in a successful episode). The episode limit is the run's own (2000 steps; 2500 in runs before
 2026-12-19) unless --episode-limit is given. In addition it writes, to
 <run>/evaluations/<timestamp>_<checkpoint>/ (or --out-dir):
 
@@ -306,7 +307,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     cameras = args.cameras or meta.get("cameras") or list(CAMERAS)
     physics_dt = args.physics_dt if args.physics_dt is not None else env_kwargs.get("physics_dt", 0.001)
     episode_limit = args.episode_limit or meta.get("env_config", {}).get("episode_limit") or 1000
-    scene = meta.get("env_config", {}).get("scene", "original")  # the run's stage-1 scene; ignored with DR
+    scene = meta.get("env_config", {}).get("scene", "original")  # with --randomize-domain: the random scenes built on it
     video_episodes = args.episodes if args.video_episodes is None else min(args.video_episodes, args.episodes)
     reward_mode, reward_scales = _reward_settings(args.reward_mode, meta)
     own_reward = reward_mode == meta.get("env_config", {}).get("reward_mode")
@@ -344,7 +345,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                          reward_label="reward" if own_reward else f"reward ({reward_mode})")
     if meta.get("env_config", {}).get("randomize_domain") and not args.randomize_domain:
         print("warning: this run was trained with --randomize-domain, but it is tested on its stage-1 scene; "
-              "add --randomize-domain to test it on random scenes")
+              "add --randomize-domain to test it on random scenes (with --seed 100000 --episodes 5: "
+              "the scenes of its eval.csv)")
     print(f"reward: {reward_mode}" + (" (the one this run was trained with)" if own_reward else
                                       " (not a run's training reward: do not compare it with eval.csv)"))
     if new_seed:

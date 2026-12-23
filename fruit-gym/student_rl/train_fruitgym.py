@@ -5,11 +5,13 @@ The agent (DrM/agents/drm_mv.py) sees one or both wrist cameras plus the 18-d ar
 It reuses the DrM repo's replay buffer (DrM/replay_buffer.py), logger (DrM/logger.py)
 and utilities (DrM/utils.py).
 
-Run from the repo root with the training venv (.venv311):
+Run from the repo root with the system Python 3.11 (.venv311 has another MuJoCo version: other physics):
 
     python fruit-gym/student_rl/train_fruitgym.py --smoke              # ~5 min end-to-end check
-    python fruit-gym/student_rl/train_fruitgym.py                      # stage 1: fixed scene, 200k steps
-    python fruit-gym/student_rl/train_fruitgym.py --resume <run_dir> --frames 400000 --randomize-domain
+    python fruit-gym/student_rl/train_fruitgym.py                      # stage 1: fixed scene
+    python fruit-gym/student_rl/train_fruitgym.py --randomize-domain --reward-mode potential_v3pro --frames 1000000
+                                                                       # stage 2: random scenes, new agent
+    python fruit-gym/student_rl/train_fruitgym.py --resume <run_dir>   # go on after a stop, same settings
     python fruit-gym/student_rl/train_fruitgym.py --cameras wrist1     # one camera + arm state
     python fruit-gym/student_rl/train_fruitgym.py --separate-encoders  # one conv encoder per wrist camera
 
@@ -54,12 +56,13 @@ sys.path.append(r'C:\Users\ACER\Desktop\f_2\fruit-gym')
 sys.path.append(r'C:\Users\ACER\Desktop\f_2\DrM')
 
 
-from student_rl import checkpointing, diagnostics_log
+import fruit_gym  # only now: the lines above put this checkout before any installed copy
+from student_rl import checkpointing, diagnostics_log, easy_start, scene_log
 from student_rl.drm_adapter import FruitGymWrapper
 from student_rl.env_factory import STATE_KEYS, STATE_SIZE
 from student_rl.returns import EPISODE_REWARD_DEFINITION, task_reward
-from student_rl.train_env import (CAMERAS, POTENTIAL_MODES, REWARD_MODES, SCENES, TrainEnvConfig,
-                                  environment_fingerprint, make_train_env)
+from student_rl.train_env import (CAMERAS, POTENTIAL_MODES, RANDOM_SCENES, REWARD_MODES, SCENES, TrainEnvConfig,
+                                  environment_fingerprint, make_train_env, random_scenes_file, random_scenes_sha256)
 from student_rl.third_person import TRAINING_VIDEO_SIZE, LiveView
 from replay_buffer import ReplayBufferStorage, make_replay_loader  # DrM/
 from logger import Logger                                          # DrM/
@@ -86,6 +89,11 @@ HYBRID_TERMS = ("r_shaping",)
 TASK_RECORD_TERMS = ("r_progress", "r_ready")
 
 
+# Config fields that only a randomised run has; the config files of stage-1 runs stay without them.
+STAGE_2_FIELDS = ("easy_start_episode", "first_places", "places_episodes", "first_looks", "more_looks",
+                  "eval_offset_frames")
+
+
 # ============================================================
 # Config
 # ============================================================
@@ -106,9 +114,19 @@ class Config:
     randomize_domain: bool = False          # stage 1: fixed scene; stage 2: --randomize-domain
     reward_mode: str = "dense"           # potential-based shaping; "dense" = evaluator reward
     physics_dt: float = 0.001
-    # stage-1 fixed scene (student_rl.train_env.SCENES); --randomize-domain ignores it. Runs saved
-    # before this field existed resume with "original" (Config.from_dict).
+    # the fixed scene (student_rl.train_env.SCENES); with --randomize-domain the random scenes built on
+    # it (RANDOM_SCENES). Runs saved before this field existed resume with "original" (Config.from_dict).
     scene: str = "x02_bush"
+
+    # stage 2, only with randomize_domain (STAGE_2_FIELDS; set by enter_stage_2, fixed for the run):
+    # the easy start (student_rl/easy_start.py), counted in training episodes from easy_start_episode
+    # (0 = a new run, -1 = off: fully random scenes from the start)
+    easy_start_episode: int = -1
+    first_places: float = 0.2                # share of the random places at the first episode ...
+    places_episodes: int = 200               # ... and episodes until it is 1 (step 400,000)
+    first_looks: int = 1                     # episodes with a random look among the first 20 ...
+    more_looks: int = 1                      # ... and more of them in every further 20 (all: step 760,000)
+    eval_offset_frames: int = 0              # evaluate this many steps before each multiple of eval_every_frames
     reward_scale: float = 1.0                # constant factor on the reward stored in replay
 
     # schedule (all counts are environment steps; action_repeat is 1)
@@ -174,6 +192,19 @@ class Config:
 
     use_tb: bool = True
 
+    def enter_stage_2(self, episode: int, schedule: bool = True) -> None:
+        """Randomised scenes from training episode `episode` on, evaluated on five of them. Where the
+        scene has random scenes of its own (RANDOM_SCENES): with the easy start, and (schedule) with an
+        evaluation every 100,000 steps, but 10,000 steps early: at 100,000, 200,000, ... DrM mixes
+        random weights into the networks, and an evaluation right after that looks too bad."""
+        self.randomize_domain = True
+        self.num_eval_episodes = max(self.num_eval_episodes, 5)
+        if RANDOM_SCENES[self.scene] is None:
+            return
+        self.easy_start_episode = int(episode)
+        if schedule:
+            self.eval_every_frames, self.eval_offset_frames = 100_000, 10_000
+
     def apply_smoke(self) -> None:
         """Tiny settings that exercise every code path (seed phase, updates, perturbation,
         evaluation, periodic and final saves) in a few minutes."""
@@ -219,6 +250,8 @@ class Config:
             f"replay needs {ram / 1e9:.1f} GB, over the {self.replay_ram_gb} GB budget"
         assert self.stddev_type in ("dormant", "awake", "max")
         assert self.update_every_steps >= 1 and self.eval_every_frames > 0 and self.save_every_frames > 0
+        assert 0 <= self.eval_offset_frames < self.eval_every_frames
+        assert 0 <= self.first_places <= 1 and self.first_looks >= 0 and self.more_looks >= 0
         assert self.video_every_evals >= 0 and self.video_width > 0 and self.video_height > 0
         if self.separate_encoders:
             assert len(self.cameras) >= 2, "separate_encoders needs two or more cameras (one encoder per camera)"
@@ -263,6 +296,9 @@ class Config:
         d = asdict(self)
         d["cameras"] = list(self.cameras)
         d["dormancy_taus"] = list(self.dormancy_taus)
+        if not self.randomize_domain:  # not part of a stage-1 run
+            for name in STAGE_2_FIELDS:
+                del d[name]
         return d
 
     @classmethod
@@ -351,12 +387,15 @@ class Workspace:
         }
         self.global_step = 0
         self.global_episode = 0
-        self.best_score = [-math.inf, -math.inf, -math.inf]  # (success_rate, ripe picked, return)
-        self.next_eval = cfg.eval_every_frames
+        self.best_score = [-math.inf, -math.inf, -math.inf]  # see evaluate()
+        self.next_eval = self._next_eval()
         self.next_save = cfg.save_every_frames
         self.time_offset = 0.0
         self.timer = utils.Timer()
         self.seed_rng = np.random.default_rng([cfg.seed, 0])
+        # randomised runs: scenes.csv (student_rl/scene_log.py) and the facts of the current training scene
+        self.scene_log = scene_log.SceneLog(run_dir) if cfg.randomize_domain else None
+        self.train_scene: dict = {}
         self._last_video_warning = None
         # live third-person window, opened and closed by typing "v" in the training terminal (or
         # --live); it only watches and is not part of the configuration or the checkpoints
@@ -383,7 +422,19 @@ class Workspace:
     def _reset_train(self):
         # Every training reset gets its own seed, so evaluation resets (fixed seeds) never
         # change the sequence of training scenes.
-        time_step = self.env.reset(seed=int(self.seed_rng.integers(2**31 - 1)))
+        cfg = self.cfg
+        if cfg.randomize_domain and cfg.easy_start_episode >= 0:
+            # seeds from 1,000,000 on: the evaluations and the final test use smaller ones
+            seed = int(self.seed_rng.integers(1_000_000, 2**31 - 1))
+            time_step = self.env.reset(seed=seed, options=easy_start.scene_options(
+                self.global_episode - cfg.easy_start_episode, seed=cfg.seed, first_places=cfg.first_places,
+                places_episodes=cfg.places_episodes, first_looks=cfg.first_looks, more_looks=cfg.more_looks,
+                backgrounds=easy_start.backgrounds_of(self.env.env)))
+        else:
+            seed = int(self.seed_rng.integers(2**31 - 1))
+            time_step = self.env.reset(seed=seed)
+        if self.scene_log is not None:
+            self.train_scene = scene_log.scene_facts(self.env.env, seed)
         if self.diag is not None:  # picks.csv counts from the reset info
             self._diag_guard("picks", self.train_picks.start, time_step.info)
         return time_step
@@ -424,7 +475,9 @@ class Workspace:
     def eval_protocol(self) -> dict:
         """What an evaluation score means; best.pt is only compared within one protocol."""
         cfg = self.cfg
+        own_scenes = RANDOM_SCENES[cfg.scene] if cfg.randomize_domain else None
         return {"randomize_domain": cfg.randomize_domain, "num_eval_episodes": cfg.num_eval_episodes,
+                **({"random_scenes": own_scenes, "score": "ripe picks first"} if own_scenes else {}),
                 "eval_seed": cfg.eval_seed, "episode_limit": cfg.episode_limit,
                 "reward_mode": cfg.reward_mode, "cameras": list(cfg.cameras), "physics_dt": cfg.physics_dt,
                 # the return in the score (its third entry); scores of runs from before this
@@ -484,7 +537,8 @@ class Workspace:
         if every <= 0:
             return None
         # evaluate() runs before next_eval advances, so next_eval / eval_every is the evaluation's number
-        if not final and (self.next_eval // self.cfg.eval_every_frames) % every:
+        number = (self.next_eval + getattr(self.cfg, "eval_offset_frames", 0)) // self.cfg.eval_every_frames
+        if not final and number % every:
             return None
         return self.run_dir / "videos" / f"eval_step{self.global_step:08d}.mp4"
 
@@ -551,8 +605,10 @@ class Workspace:
         video_path = self._eval_video_path(final)
         rows = []
         picks, pick_rows = (diagnostics_log.Picks() if self.diag is not None else None), []  # picks.csv
+        scene_rows = []  # scenes.csv
         for i in range(cfg.num_eval_episodes):
             time_step = self.env.reset(seed=cfg.eval_seed + i)
+            scene = scene_log.scene_facts(self.env.env, cfg.eval_seed + i) if self.scene_log is not None else {}
             if picks is not None:
                 self._diag_guard("picks", picks.start, time_step.info)
             video = self._start_video(video_path) if i == 0 and video_path is not None else None
@@ -577,6 +633,7 @@ class Workspace:
             info = time_step.info
             rows.append((float(info.get("success", False)), float(info.get("ripe_fruits_picked", 0)),
                          float(info.get("unripe_fruits_picked", 0)), ret, raw_ret, length))
+            scene_rows.append(self._scene_row(scene, "eval", i, length, info))
             if picks is not None:
                 pick_rows += picks.take("eval", i)
         success, ripe, unripe, ret, raw_ret, length = (float(np.mean(col)) for col in zip(*rows))
@@ -592,7 +649,13 @@ class Workspace:
             log("total_time", self.total_time())
         if pick_rows:  # after eval.csv's row: an interrupted evaluation writes nothing
             self._diag_guard("picks", self.diag.write, "picks", pick_rows)
+        if self.scene_log is not None:
+            self.scene_log.write(scene_rows)
         score = [success, ripe, ret]
+        if "score" in self.eval_protocol():
+            # random scenes have 2 or more ripe fruit (7 on average): one lucky scene with 2 must not
+            # beat many picks
+            score = [ripe, success, ret]
         if score > self.best_score:
             try:
                 checkpointing.save_checkpoint(
@@ -610,6 +673,11 @@ class Workspace:
     def _new_episode(self) -> dict:
         return {"ret": 0.0, "raw_ret": 0.0, "steps": 0, "env_s": 0.0, "act_s": 0.0, "update_s": 0.0, "updates": 0,
                 "terms": defaultdict(float), "metrics": defaultdict(float)}
+
+    def _scene_row(self, scene: dict, split: str, episode: int, steps: int, info: dict) -> dict:
+        return {**scene, "frame": self.global_step, "split": split, "episode": episode, "steps": steps,
+                "ripe_picked": int(info.get("ripe_fruits_picked", 0)),
+                "unripe_picked": int(info.get("unripe_fruits_picked", 0))}
 
     def _log_episode(self, ep: dict, time_step) -> None:
         elapsed, _ = self.timer.reset()
@@ -636,6 +704,8 @@ class Workspace:
                     log(k, math.nan)
                 else:
                     log(k, ep["metrics"][k] if k == "awaken_step" else ep["metrics"][k] / ep["updates"])
+        if self.scene_log is not None:
+            self.scene_log.write([self._scene_row(self.train_scene, "train", self.global_episode, ep["steps"], info)])
         if self.diag is not None:  # after train.csv's row (an error inside its `with` would discard that row)
             self._diag_episode_end()
 
@@ -664,7 +734,7 @@ class Workspace:
                 # thresholds first, so the saved checkpoint records the next pending save/eval
                 if self.global_step >= self.next_eval:
                     self.evaluate()  # if interrupted, next_eval is unchanged and the evaluation reruns on resume
-                    self.next_eval = self._next_multiple(cfg.eval_every_frames)
+                    self.next_eval = self._next_eval()
                 if self.global_step >= self.next_save:
                     self.next_save = self._next_multiple(cfg.save_every_frames)
                     self.save()
@@ -715,13 +785,18 @@ class Workspace:
         if self.diag is not None and self._probe_on():  # the last probe: the weights evaluated and saved below
             self._diag_guard("probe", self._probe_now, "regular")
         print(f"training finished at step {self.global_step}; final evaluation and save")
-        self.next_eval = self._next_multiple(cfg.eval_every_frames)
+        self.next_eval = self._next_eval()
         self.next_save = self._next_multiple(cfg.save_every_frames)
         self.evaluate(final=True)
         self.save()
 
     def _next_multiple(self, every: int) -> int:
         return (self.global_step // every + 1) * every
+
+    def _next_eval(self) -> int:
+        """The next evaluation: eval_offset_frames before a multiple of eval_every_frames."""
+        every, offset = self.cfg.eval_every_frames, self.cfg.eval_offset_frames
+        return ((self.global_step + offset) // every + 1) * every - offset
 
     # ---------------------------------------------------------------- dormancy diagnostics
     # Logging only (README "Dormancy diagnostics"). The measurements (DrM/agents/dormancy_diag.py) use
@@ -993,11 +1068,14 @@ def parse_args(argv=None):
     ap.add_argument("--frames", type=int, help="total number of environment steps for the run")
     ap.add_argument("--seed", type=int)
     ap.add_argument("--cameras", nargs="+", choices=CAMERAS)
-    ap.add_argument("--randomize-domain", action="store_true", help="randomized scenes (stage 2)")
+    ap.add_argument("--randomize-domain", action="store_true",
+                    help="stage 2: another random scene in every episode, with the easy start "
+                         "(student_rl/easy_start.py); best with a new run")
     ap.add_argument("--reward-mode", choices=REWARD_MODES)
     ap.add_argument("--scene", choices=tuple(SCENES),
-                    help="stage-1 fixed scene of a new run (default x02_bush; 'original' = the scene of the "
-                         "runs before 2026-12-19); fixed for the run")
+                    help="scene of a new run (default x02_bush; 'original' = the scene of the runs before "
+                         "2026-12-19); with --randomize-domain the random scenes built on it (original: "
+                         "multi_strawb.yaml, without the easy start); fixed for the run")
     ap.add_argument("--physics-dt", type=float)
     ap.add_argument("--update-every", type=int, dest="update_every_steps")
     ap.add_argument("--separate-encoders", action="store_true", default=None,
@@ -1032,19 +1110,21 @@ def parse_args(argv=None):
 
 
 def _trim_csv(path: Path, max_frame: int) -> None:
-    """Drop rows logged after the checkpoint being resumed (from a process that crashed later)."""
+    """Drop rows logged after the checkpoint being resumed (from a process that crashed later), and a last
+    row that a power cut left incomplete or as zero bytes: the logger would stop the run at it."""
     if not path.is_file():
         return
     with path.open("r", newline="") as f:
-        reader = csv.DictReader(f)
-        fields, rows = reader.fieldnames, list(reader)
-    kept = [r for r in rows if float(r.get("frame") or 0) <= max_frame]
-    if fields and len(kept) != len(rows):
+        lines = f.readlines()
+    reader = csv.DictReader(line for line in lines if "\0" not in line)
+    fields, rows = reader.fieldnames, list(reader)
+    kept = [r for r in rows if None not in r.values() and float(r.get("frame") or 0) <= max_frame]
+    if fields and (len(kept) != len(lines) - 1 or not lines[-1].endswith("\n")):
         with path.open("w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=fields)
             writer.writeheader()
             writer.writerows(kept)
-        print(f"{path.name}: dropped {len(rows) - len(kept)} rows logged after step {max_frame}")
+        print(f"{path.name}: dropped {len(lines) - 1 - len(kept)} rows logged after step {max_frame} or incomplete")
 
 
 def _same_protocol(saved, current: dict, reward_mode: str | None) -> bool:
@@ -1275,10 +1355,15 @@ def main(argv=None) -> None:
         except ValueError as exc:
             raise SystemExit(f"{ckpt_path}: {exc}") from None
         cfg, resume_step = Config.from_dict(ckpt["meta"]["cfg"]), int(ckpt["step"])
+        episode, fingerprint = int(ckpt["episode"]), ckpt["meta"].get("env_fingerprint") or {}
         del ckpt
+        saved = fingerprint.get("randomisation_config_sha256")
+        if cfg.randomize_domain and saved and saved != random_scenes_sha256(cfg.scene):
+            raise SystemExit(f"the settings of this run's random scenes (scene {cfg.scene!r}, "
+                             f"{random_scenes_file(cfg.scene).name}) have changed since it was saved; restore that "
+                             "file to resume the run (the run folder has a copy of it), or start a new one")
         if args.randomize_domain and not cfg.randomize_domain:  # stage 2 switch
-            cfg.randomize_domain = True
-            cfg.num_eval_episodes = max(cfg.num_eval_episodes, 5)
+            cfg.enter_stage_2(episode)
     else:
         if args.probe is not None and args.no_dormancy_diagnostics is not None:
             raise SystemExit("--probe cannot be combined with --no-dormancy-diagnostics")
@@ -1289,13 +1374,12 @@ def main(argv=None) -> None:
             cfg.seed = args.seed
         if args.cameras:
             cfg.cameras = tuple(args.cameras)
-        if args.randomize_domain:
-            cfg.randomize_domain = True
-            cfg.num_eval_episodes = 5
         if args.reward_mode:
             cfg.reward_mode = args.reward_mode
         if args.scene:
             cfg.scene = args.scene
+        if args.randomize_domain:
+            cfg.enter_stage_2(0, schedule=not args.smoke)
         if args.physics_dt:
             cfg.physics_dt = args.physics_dt
         if args.separate_encoders:
@@ -1329,7 +1413,7 @@ def main(argv=None) -> None:
         _quarantine_unreadable(run_dir / "buffer")
         if not any((run_dir / "buffer").glob("*.npz")):
             raise SystemExit("resume needs the run's buffer/*.npz files")
-        for name in ("train.csv", "eval.csv"):
+        for name in ("train.csv", "eval.csv", scene_log.FILE):
             _trim_csv(run_dir / name, resume_step)
         probe, probe_note = _probe_for_resume(cfg, run_dir)  # only reads files
         if cfg.dormancy_diagnostics:  # dormancy/events/picks.csv where they exist; never a run from before them
@@ -1347,9 +1431,14 @@ def main(argv=None) -> None:
             probe = _copy_probe(probe_file, run_dir, cfg.probe_sha256)
         (run_dir / "config.json").write_text(json.dumps(cfg.to_dict(), indent=2))
         (run_dir / "env_kwargs.json").write_text(json.dumps(cfg.env_config().env_kwargs(), indent=2))
+    if cfg.randomize_domain:
+        shutil.copy2(random_scenes_file(cfg.scene), run_dir)  # a resume is refused with other settings
 
     print(f"run directory: {run_dir}")
     print(f"utils module: {utils.__file__}")
+    print(f"scenes: {cfg.scene}" + (f", random ({random_scenes_file(cfg.scene).name}), easy start "
+                                    f"{'on' if cfg.easy_start_episode >= 0 else 'off'}" if cfg.randomize_domain
+                                    else ", fixed") + f" | environment: {Path(fruit_gym.__file__).parent}")
     print(f"cameras {list(cfg.cameras)} | randomize_domain {cfg.randomize_domain} | reward {cfg.reward_mode} | "
           f"steps {cfg.num_train_frames:,} | replay {cfg.replay_buffer_size:,} transitions "
           f"({cfg.replay_buffer_size * cfg.frame_bytes / 1e9:.2f} GB)")
@@ -1361,6 +1450,10 @@ def main(argv=None) -> None:
         workspace.load()
         for name in ("train.csv", "eval.csv"):  # only once the checkpoint has loaded
             _upgrade_reward_columns(run_dir / name, cfg.reward_mode)
+        # Held open to the end, so that Excel can open them only read-only: DrM's logger rewrites each file at its
+        # first row after a resume (eval.csv: up to 100,000 steps later), and a file locked by Excel ended the run.
+        held = [(run_dir / name).open("a") for name in ("train.csv", "eval.csv")  # noqa: F841
+                if (run_dir / name).is_file()]
         stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
         (run_dir / f"config_resume_{stamp}.json").write_text(json.dumps(cfg.to_dict(), indent=2))
         (run_dir / f"env_kwargs_resume_{stamp}.json").write_text(json.dumps(cfg.env_config().env_kwargs(), indent=2))

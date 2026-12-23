@@ -11,12 +11,16 @@ Observation: {"images": {camera: (H, W, 3) uint8}, "state": (18,) float32}.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
+import fruit_gym
 import gymnasium as gym
 import numpy as np
+import yaml
 
 from .env_factory import ENV_ID, STATE_KEYS, STATE_SIZE, _InitialSeed
 
@@ -25,7 +29,8 @@ REWARD_MODES = ("dense", "potential", "staged", "hybrid", "potential_v2", "poten
                 "potential_v3ve", "potential_v3pro")
 POTENTIAL_MODES = ("potential", "potential_v2", "potential_v3", "potential_v3b", "potential_v3ve",
                    "potential_v3pro")
-# The stage-1 fixed scene (randomize_domain False). Domain-randomised scenes never use these overrides.
+# The stage-1 fixed scene (randomize_domain False). Domain-randomised scenes never use these overrides;
+# they have settings of their own (RANDOM_SCENES).
 # Runs store the scene NAME and --resume / the evaluators read this registry again, so never edit a
 # scene that runs used: add a new name (tests/test_fixed_scene.py pins x02_bush).
 # "original": the seed-17 scene of the YAML as it is (every run before 2026-12-19).
@@ -49,6 +54,13 @@ SCENES: dict[str, dict | None] = {
         },
     },
 }
+
+
+# The random scenes (randomize_domain True) that belong to a scene: their settings file in
+# fruit_gym/configs, None = the environment's default multi_strawb.yaml (every randomised run before
+# 2026-12-23). A run stores the scene NAME, so never change a file that a run used: add a new scene.
+RANDOM_SCENES: dict[str, str | None] = {"original": None, "x02_bush": "x02_bush_random.yaml"}
+CONFIG_DIR = Path(fruit_gym.__file__).resolve().parent / "configs"
 
 
 @dataclass(frozen=True)
@@ -87,7 +99,7 @@ class TrainEnvConfig:
     reward_mode: str = "potential"
     reward_scales: dict[str, float] = field(default_factory=dict)
     physics_dt: float = 0.001
-    # stage-1 fixed scene (SCENES); ignored with randomize_domain
+    # the fixed scene (SCENES), or with randomize_domain the random scenes built on it (RANDOM_SCENES)
     scene: str = "original"
 
     def __post_init__(self) -> None:
@@ -139,6 +151,8 @@ class TrainEnvConfig:
         fixed_scene = SCENES[self.scene]
         if fixed_scene is not None and not self.randomize_domain:
             kwargs["fixed_scene"] = json.loads(json.dumps(fixed_scene))  # a copy; the registry stays as it is
+        if self.randomize_domain and RANDOM_SCENES[self.scene] is not None:
+            kwargs["config_path"] = str(CONFIG_DIR / RANDOM_SCENES[self.scene])
         return kwargs
 
     def to_dict(self) -> dict[str, Any]:
@@ -174,6 +188,21 @@ class MultiCameraStateObservation(gym.ObservationWrapper):
         return {"images": images, "state": state}
 
 
+def config_sha256(cfg: dict) -> str:
+    """Hash of the settings themselves, whatever the file's comments and line ends."""
+    return hashlib.sha256(json.dumps(cfg, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def random_scenes_file(scene: str) -> Path:
+    """The settings file that --randomize-domain uses for this scene."""
+    return CONFIG_DIR / (RANDOM_SCENES[scene] or "multi_strawb.yaml")
+
+
+def random_scenes_sha256(scene: str) -> str:
+    """config_sha256 of that file as it is now."""
+    return config_sha256(yaml.safe_load(random_scenes_file(scene).read_text(encoding="utf-8")))
+
+
 def environment_fingerprint(env: gym.Env) -> dict[str, Any]:
     """Effective raw-environment values, library versions and git state, recorded with each run.
 
@@ -181,7 +210,6 @@ def environment_fingerprint(env: gym.Env) -> dict[str, Any]:
     defaults that are not passed explicitly (control rate, action scales, reward configuration,
     settling, domain-randomisation YAML) are read back from the environment here.
     """
-    import hashlib
     import importlib.metadata as md
     import subprocess
     from dataclasses import asdict as dc_asdict
@@ -200,8 +228,7 @@ def environment_fingerprint(env: gym.Env) -> dict[str, Any]:
         info["reward_config"] = dc_asdict(reward_cfg)
         info["reward_scales_effective"] = reward_cfg.scales()
     if isinstance(getattr(u, "cfg", None), dict):  # the domain-randomisation YAML the env loaded
-        blob = json.dumps(u.cfg, sort_keys=True, default=str).encode()
-        info["randomisation_config_sha256"] = hashlib.sha256(blob).hexdigest()
+        info["randomisation_config_sha256"] = config_sha256(u.cfg)
     versions = {}
     for dist in ("fruit_gym", "mujoco", "gymnasium", "numpy", "torch"):
         try:

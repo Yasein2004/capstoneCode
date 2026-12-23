@@ -96,7 +96,12 @@ def save_checkpoint(path, *, step: int, episode: int, agent, meta: dict, extra: 
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     try:
-        torch.save(ckpt, tmp)
+        with open(tmp, "wb") as f:
+            torch.save(ckpt, f)
+            f.flush()
+            # Really on the disk before it replaces the last checkpoint; Windows would write it some seconds
+            # later. On 2026-12-01 the PC went off 11 s after a save: the last 94 MB, and the run, were lost.
+            os.fsync(f.fileno())
     except BaseException:
         tmp.unlink(missing_ok=True)  # do not leave a partial file of up to a few hundred MB
         raise

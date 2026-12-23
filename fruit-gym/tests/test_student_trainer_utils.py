@@ -97,7 +97,8 @@ def test_smoke_config_is_valid_and_replay_fits_the_budget(trainer):
     assert cfg.replay_buffer_size * cfg.frame_bytes <= 1.05 * cfg.replay_ram_gb * 1e9
     one = trainer.Config(cameras=("wrist1",))
     one.finalize()
-    assert one.replay_buffer_size == min(int(one.replay_ram_gb * 1e9 // one.frame_bytes), 201_000)
+    assert one.replay_buffer_size == min(int(one.replay_ram_gb * 1e9 // one.frame_bytes),
+                                         one.num_train_frames + one.episode_limit)
     smoke = trainer.Config()
     smoke.apply_smoke()
     smoke.finalize()

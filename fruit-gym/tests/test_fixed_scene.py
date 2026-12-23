@@ -64,7 +64,7 @@ def test_scene_kwargs():
     assert fixed == X02 and x02 == base
     fixed["leaf_offsets"]["0"][0] = 1.0  # a copy: the registry cannot be changed through the kwargs
     assert X02["leaf_offsets"]["0"][0] == -0.02
-    # stage 2: the randomised scenes keep the YAML as it is
+    # stage 2: random scenes never get these overrides (their own settings file: test_easy_start.py)
     assert "fixed_scene" not in TrainEnvConfig(scene="x02_bush", randomize_domain=True).env_kwargs()
     with pytest.raises(ValueError):
         TrainEnvConfig(scene="X02")

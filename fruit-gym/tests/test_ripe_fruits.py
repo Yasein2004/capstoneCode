@@ -145,12 +145,13 @@ def test_a_scene_with_a_ripe_fruit_out_of_reach_after_settling_is_drawn_again(mo
         env.close()
 
 
-def test_randomised_scenes_get_enough_plants():
-    env = _env(5, 12, randomize_domain=True)
+@pytest.mark.parametrize("ripe, green", [(5, 12), (1, 0), (2, 5)])
+def test_randomised_scenes_get_enough_plants(ripe, green):
+    env = _env(ripe, green, randomize_domain=True)
     try:
         for seed in (3, 4):
             env.reset(seed=seed)
-            _check_scene(env, 5, 12)
+            _check_scene(env, ripe, green)
     finally:
         env.close()
 

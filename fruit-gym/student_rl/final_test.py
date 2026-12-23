@@ -19,7 +19,8 @@ and pick_steps show the single picks.
 
 Main differences to the paper:
   - step limit: 500 steps (25 s) per ripe fruit, so 500, 1000, 1500 or 2000, instead of 300
-    (15 s). Training gives the same: 2000 steps for 4 ripe fruit. This arm is about 2.2 times
+    (15 s). The fixed stage-1 scene gives the same, 2000 steps for 4 ripe fruit; the random bush
+    of stage 2 gives 2000 steps for 2 or more (7 on average). This arm is about 2.2 times
     slower than the paper's, so 300 steps there correspond to about 670 here. The result for
     any smaller limit follows from pick_steps.
   - a pick is this project's: both fingers on exactly one ripe stem, no unripe stem between
@@ -32,8 +33,9 @@ Main differences to the paper:
   - the gripper moves in x, y, z and turns about the vertical; in the paper it also tilts.
 The scenes are described in fruit_gym/configs/final_test.yaml. The policy acts without
 exploration noise. Trial k of a combination has the same scene for every checkpoint. In the
-paper the policy was trained on scenes of this kind; a run trained on one fixed scene has
-never seen them.
+paper the policy was trained on scenes of this kind; a run trained on one fixed scene, or on the
+random bush of stage 2 (configs/x02_bush_random.yaml), has never seen them: here every plant has one
+berry and hangs straight, and there are no leaves.
 
 Run it after training, from the folder f_2, with the Python that trained the run:
 
@@ -99,7 +101,7 @@ STEPS_PER_RIPE = 500
 BASE_SEED = 200_000  # away from the training seed 17 and the evaluation seeds 100000+
 MAX_REDRAWS = 50
 HANGING = np.array([0.707388, 0.0, 0.706825, 0.0])  # a vine straight down from its mount, as in the paper
-UNRIPE_MATS = ("g1", "g2", "g3")  # green, as in the paper; the pale u1-u3 of the training scenes are partly red
+UNRIPE_MATS = ("g1", "g2", "g3")  # green, as in the paper; the pale u1-u3 of multi_strawb.yaml are partly red
 
 TRIAL_FIELDS = ("ripe", "unripe", "trial", "seed", "success", "success_clean", "ripe_picked",
                 "unripe_grasped", "steps", "limit", "pick_steps", "first_unripe_step", "redraws")

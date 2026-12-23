@@ -40,7 +40,7 @@ the run directory is read, never written):
 or as a script from any folder (it then imports only numpy), e.g. from the repository root in PowerShell
 or bash:
 
-    .venv311/Scripts/python fruit-gym/student_rl/probe.py --run fruit-gym/student_rl/runs/<run_dir>
+    python fruit-gym/student_rl/probe.py --run fruit-gym/student_rl/runs/<run_dir>
 
 Probe files are git-ignored (fruit-gym/.gitignore: student_rl/probes/*.npz).
 """

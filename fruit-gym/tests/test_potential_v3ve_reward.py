@@ -22,6 +22,7 @@ import pytest
 import fruit_gym  # noqa: F401 - registers the environments
 from fruit_gym.envs import reward as reward_module
 from fruit_gym.envs.reward import RewardConfig, compute_reward, get_privileged_info
+from fruit_gym.randomisers import Randomiser
 from student_rl.train_env import POTENTIAL_MODES, REWARD_MODES, TrainEnvConfig, make_train_env
 
 ENV_ID = "PickMultiStrawbHardEnv-v1"
@@ -454,7 +455,7 @@ def test_vine_end_rule_refuses_non_capsule_stems():
         env.close()
 
 
-class BoxStemRandomiser:
+class BoxStemRandomiser(Randomiser):
     """Test-only spec randomiser, run after the env's own: it makes one named stem geom a box (the
     stems are spawned per reset, so the base spec cannot be edited instead).  It draws no random
     numbers, so the scene is otherwise unchanged."""

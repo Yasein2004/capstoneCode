@@ -33,6 +33,9 @@ from fruit_gym.randomisers import (
     RobotPoseRandomiser,
     CameraPoseRandomiser,
     HardMode,
+    LookRandomiser,
+    LeavesOffFruit,
+    RipeInReach,
 )
 
 __all__ = ["build_randomisers"]
@@ -69,11 +72,13 @@ def build_randomisers(cfg: Mapping, *, xml_dir: Path | str = "") -> List[Randomi
     """
     rand: list[Randomiser] = []
     dr = cfg.get("domain_randomization", {})
+    # background, light, table and plant colours: with a `look` block they form one LookRandomiser
+    look: list[Randomiser] = rand if dr.get("look") is None else []
 
     # ---------------- skybox ------------------------------------------------
     if dr.get("skybox", {}).get("enabled", False):
         sky_dir = Path(xml_dir) / "textures" / "skyboxes"
-        rand.append(SkyboxRandomiser(sky_dir))
+        look.append(SkyboxRandomiser(sky_dir))
 
     # ---------------- lighting ---------------------------------------------
     if dr.get("lighting", {}).get("enabled", False):
@@ -83,7 +88,7 @@ def build_randomisers(cfg: Mapping, *, xml_dir: Path | str = "") -> List[Randomi
             sub = l_cfg.get(sub_key, {})
             return sub.get("low", default), sub.get("high", default)
 
-        rand.append(
+        look.append(
             LightingRandomiser(
                 pos_range_low=np.asarray(l_cfg.get("position_range_low", (-.8, -.5, -.05)), float),
                 pos_range_high=np.asarray(l_cfg.get("position_range_high", (1.2, .5, .2)), float),
@@ -169,7 +174,8 @@ def build_randomisers(cfg: Mapping, *, xml_dir: Path | str = "") -> List[Randomi
         cluster_rot_angle_range = tuple(o_cfg.get("cluster_rotation_angle_range", (-0.05, 0.05)))
         yaw_only = o_cfg.get("yaw_only", True)
         rand.append(PoseRandomiser(name_prefix="vine", pos_lo=pos_lo, pos_hi=pos_hi, dev_std=dev_std, rot_enabled=rot_enabled, 
-                                   rot_angle_range=rot_angle_range, cluster_rot_angle_range=cluster_rot_angle_range, yaw_only=yaw_only))
+                                   rot_angle_range=rot_angle_range, cluster_rot_angle_range=cluster_rot_angle_range, yaw_only=yaw_only,
+                                   places_centre=o_cfg.get("places_centre"), places_plants=o_cfg.get("places_plants")))
 
     # ---------------- object scale -----------------------------------------
     if dr.get("object_scale", {}).get("enabled", False):
@@ -195,7 +201,8 @@ def build_randomisers(cfg: Mapping, *, xml_dir: Path | str = "") -> List[Randomi
         rand.append(
             AssignBerryMaterialsRandomiser(
                 # material_names=["berry_mat_red", "berry_mat_green", "berry_mat_mix"]
-                material_names=["r1", "r2", "r3", "g1", "g2", "g3", "u1", "u2", "u3"],
+                material_names=list(dr["strawberry_texture"].get(
+                    "materials", ["r1", "r2", "r3", "g1", "g2", "g3", "u1", "u2", "u3"])),
                 name_match="fruit"
             )
         )
@@ -219,7 +226,7 @@ def build_randomisers(cfg: Mapping, *, xml_dir: Path | str = "") -> List[Randomi
         )
 
     if dr.get("leaf_texture", {}).get("enabled", False):
-        rand.append(
+        look.append(
             AssignBerryMaterialsRandomiser(
                 material_names=["leaf_g1", "leaf_g2", "leaf_s1", "leaf_s2", "leaf_s3"],
                 name_match="leaf"
@@ -229,7 +236,7 @@ def build_randomisers(cfg: Mapping, *, xml_dir: Path | str = "") -> List[Randomi
      # ---------------- vine color (tint stems/vines green) -------------------
     if dr.get("vine_color", {}).get("enabled", False):
         vc = dr["vine_color"]
-        rand.append(
+        look.append(
             VineColorRandomiser(
                 base_rgba=tuple(vc.get("base_rgba", (0.18, 0.30, 0.12, 1.0))),
                 jitter=tuple(vc.get("jitter", (0.1, 0.1, 0.1))),
@@ -284,7 +291,7 @@ def build_randomisers(cfg: Mapping, *, xml_dir: Path | str = "") -> List[Randomi
         t_cfg = dr["table"]
         pos_lo = np.asarray(t_cfg.get("position_range_low", (-0.05, -0.02, -0.05)), float)
         pos_hi = np.asarray(t_cfg.get("position_range_high", (0.05, 0.02, 0.05)), float)
-        rand.append(
+        look.append(
             TableRandomiser(
                 body_name=t_cfg.get("body_name", "table"),
                 geom_name=t_cfg.get("geom_name", "table"),
@@ -300,5 +307,15 @@ def build_randomisers(cfg: Mapping, *, xml_dir: Path | str = "") -> List[Randomi
     # -------------------- HARD MODE (ripe = farther +X) --------------------
     if dr.get("hard_mode", {}).get("enabled", False):
         rand.append(HardMode(**dr["hard_mode"]))
+
+    # ---------------- background, light, table and plant colours together ----
+    if look is not rand:
+        rand.append(LookRandomiser(look, dr["look"]["normal"]))
+
+    # ---------------- checks once the plants hang still, in this order ------
+    if dr.get("ripe_in_reach", {}).get("enabled", False):
+        rand.append(RipeInReach(in_view=dr["ripe_in_reach"].get("in_view", False)))
+    if dr.get("leaves_off_fruit", {}).get("enabled", False):
+        rand.append(LeavesOffFruit())
 
     return rand

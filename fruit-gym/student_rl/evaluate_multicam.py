@@ -13,6 +13,7 @@ so label them as such.
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Sequence
 
 import torch  # before the first env.reset, so MuJoCo renders on the NVIDIA GPU
@@ -54,8 +55,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         randomize_domain=args.randomize_domain,
         reward_mode="dense",
         physics_dt=physics_dt,
-        scene=recorded.get("scene", "original"),  # the run's stage-1 scene; ignored with --randomize-domain
+        scene=recorded.get("scene", "original"),  # with --randomize-domain: the random scenes built on it
     )
+    if recorded.get("randomize_domain") and not args.randomize_domain:  # stderr: stdout holds only the JSON records
+        print("warning: this run was trained with --randomize-domain, but it is tested on its stage-1 scene; "
+              "add --randomize-domain to test it on random scenes (and --episode-limit 2000, the run's own limit)",
+              file=sys.stderr)
     env = make_train_env(config)
     try:
         agent = load_agent(args.agent, env.observation_space, env.action_space, args.seed,

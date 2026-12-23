@@ -11,6 +11,9 @@ from .meshes import MeshVariantRandomiser
 from .camera_pose import CameraPoseRandomiser
 from .table import TableRandomiser
 from .hard_mode import HardMode
+from .look import LookRandomiser
+from .leaves import LeavesOffFruit
+from .reach import RipeInReach
 
 from .factory import build_randomisers   
 
@@ -30,5 +33,8 @@ __all__ = [
     "CameraPoseRandomiser",
     "TableRandomiser",
     "HardMode",
+    "LookRandomiser",
+    "LeavesOffFruit",
+    "RipeInReach",
     "build_randomisers",
 ]
