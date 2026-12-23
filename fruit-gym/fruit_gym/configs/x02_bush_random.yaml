@@ -1,7 +1,8 @@
-# Random scenes of stage 2, built on the stage-1 scene x02_bush (since 2026-12-23).
+# Random scenes of stage 2 with all 21 backgrounds, built on the stage-1 scene x02_bush.
 #
-# Used by --randomize-domain for runs with the scene x02_bush (student_rl/train_env.py). The first
-# random scenes (multi_strawb.yaml) stay as they were for the scene "original".
+# Used only by the run started on 2026-12-23 at 06:33 (scene x02_bush, student_rl/train_env.py). New runs
+# use x02_bush_natural.yaml with 5 backgrounds. The first random scenes (multi_strawb.yaml) stay as they
+# were for the scene "original".
 # Different from multi_strawb.yaml:
 #   - the plants keep the depth spread of x02_bush: 2 cm instead of 6 cm
 #   - no leaf covers or touches a strawberry (block `leaves_off_fruit`, new)

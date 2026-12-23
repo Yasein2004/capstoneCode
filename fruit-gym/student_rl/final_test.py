@@ -29,12 +29,14 @@ Main differences to the paper:
     in this project's training scenes, so they yield less when the gripper pushes them.
   - the cluster hangs 5 cm closer, because this gripper may only go to x 0.50 (there 0.55).
   - the berries vary in shape and size (about 1 to 3 cm; one size in the paper), and light,
-    sky, table and cameras vary with the ranges of multi_strawb.yaml.
+    table and cameras vary with the ranges of multi_strawb.yaml. The background is one of the
+    5 natural ones of the random training scenes (configs/x02_bush_natural.yaml; a stage-1 run
+    has seen only campus); the paper's code has 21.
   - the gripper moves in x, y, z and turns about the vertical; in the paper it also tilts.
 The scenes are described in fruit_gym/configs/final_test.yaml. The policy acts without
 exploration noise. Trial k of a combination has the same scene for every checkpoint. In the
 paper the policy was trained on scenes of this kind; a run trained on one fixed scene, or on the
-random bush of stage 2 (configs/x02_bush_random.yaml), has never seen them: here every plant has one
+random bush of stage 2 (configs/x02_bush_natural.yaml), has never seen them: here every plant has one
 berry and hangs straight, and there are no leaves.
 
 Run it after training, from the folder f_2, with the Python that trained the run:
@@ -52,7 +54,9 @@ built. Type v in the terminal to close or reopen it; --no-show starts without it
 the test; finished trials are kept.
 
 Results, in <run>/evaluations/<timestamp>_final_test_<checkpoint>/ (or --out-dir):
-    trials.csv      one row per trial, written as soon as it ends (trial counts from 0)
+    trials.csv      one row per trial, written as soon as it ends (trial counts from 0);
+                    stems_reached: ripe stems that came between the open fingers (closer than
+                    3 cm counts partly), so a trial without a pick shows whether it was close
     summary.csv     one row per combination: successes, rate and its 95% interval (Wilson),
                     mean_ripe_picked (per trial), median_steps_success (steps of the successes)
     settings.json   checkpoint, step limit, seed, scene settings and versions
@@ -103,9 +107,10 @@ MAX_REDRAWS = 50
 HANGING = np.array([0.707388, 0.0, 0.706825, 0.0])  # a vine straight down from its mount, as in the paper
 UNRIPE_MATS = ("g1", "g2", "g3")  # green, as in the paper; the pale u1-u3 of multi_strawb.yaml are partly red
 
-TRIAL_FIELDS = ("ripe", "unripe", "trial", "seed", "success", "success_clean", "ripe_picked",
-                "unripe_grasped", "steps", "limit", "pick_steps", "first_unripe_step", "redraws")
-TEXT_FIELDS = ("pick_steps", "first_unripe_step")  # empty when it did not happen
+# `redraws` stays last: read_trials() recognises a cut-off last row by a number that is missing there
+TRIAL_FIELDS = ("ripe", "unripe", "trial", "seed", "success", "success_clean", "ripe_picked", "unripe_grasped", "steps",
+                "limit", "pick_steps", "first_unripe_step", "stems_reached", "background", "redraws")
+TEXT_FIELDS = ("pick_steps", "first_unripe_step", "stems_reached", "background")  # the first two: "" if it did not happen
 
 
 # ------------------------------------------------------------------------------------- scenes
@@ -147,9 +152,10 @@ class TestScene(Randomiser):
 
 
 def make_test_env(*, max_steps: int, cameras: Sequence[str], physics_dt: float, resolution: int = 84) -> gym.Env:
-    """The training environment (same observations and actions) with the scenes of the final test."""
+    """The training environment (same observations and actions) with the scenes of the final test. The reward plays no
+    role in the test; potential_v3pro only gives r_ready, which counts the ripe stems between the open fingers."""
     config = TrainEnvConfig(seed=BASE_SEED, episode_limit=max_steps, cameras=tuple(cameras), resolution=resolution,
-                            randomize_domain=True, reward_mode="dense", physics_dt=physics_dt)
+                            randomize_domain=True, reward_mode="potential_v3pro", physics_dt=physics_dt)
     env = gym.make(ENV_ID, **config.env_kwargs(), config_path=str(SCENE_CONFIG))
     return MultiCameraStateObservation(env, config.cameras)
 
@@ -197,6 +203,7 @@ def run_trial(agent, env: gym.Env, *, ripe: int, unripe: int, trial: int, seed: 
     pick_steps: list[int] = []
     first_unripe = ""
     grasped = step = 0
+    reached = 0.0
     if watch is not None:
         watch(0, 0)
     while step < limit and len(pick_steps) < ripe:
@@ -205,15 +212,17 @@ def run_trial(agent, env: gym.Env, *, ripe: int, unripe: int, trial: int, seed: 
         step += 1
         pick_steps += [step] * (int(info["ripe_fruits_picked"]) - len(pick_steps))
         grasped = int(info["unripe_fruits_picked"])
+        reached += float(info.get("r_ready", 0.0)) / 10  # 10 per ripe fruit whose stem was between the open fingers
         if grasped and first_unripe == "":
             first_unripe = step
         if watch is not None:
             watch(step, len(pick_steps))
     success = len(pick_steps) >= ripe
+    background = getattr(env.unwrapped, "_last_reset_stats", {}).get("background", "")
     return dict(ripe=ripe, unripe=unripe, trial=trial, seed=seed, success=int(success),
                 success_clean=int(success and grasped == 0), ripe_picked=len(pick_steps), unripe_grasped=grasped,
                 steps=step, limit=limit, pick_steps=";".join(map(str, pick_steps)), first_unripe_step=first_unripe,
-                redraws=redraws)
+                stems_reached=f"{reached:.2f}", background=background, redraws=redraws)
 
 
 # ------------------------------------------------------------------------------------- results

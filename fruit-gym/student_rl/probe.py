@@ -15,7 +15,8 @@ file with the recorded sha256.
 
 Build the probe once, before the experiment runs, preferably from a stopped run. All runs of an
 experiment must measure the same file, so never replace (--force) a probe that runs have used:
-a new probe gets a new name.
+a new probe gets a new name. The probe must show the kind of scenes the runs train in: for random
+scenes student_rl/probe_scenes.py records new episodes first and then takes the samples with this module.
 
 Reading a running trainer's buffer does not crash the trainer. Its replay keeps the files it
 loaded in name order and, when full, deletes the oldest of them (DrM/replay_buffer.py). Windows
@@ -59,7 +60,9 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent  # fruit-gym/student_rl
 PROBES_DIR = HERE / "probes"
-DEFAULT_PROBE = PROBES_DIR / "probe_x02_bush_2cam.npz"
+DEFAULT_PROBE = PROBES_DIR / "probe_x02_bush_2cam.npz"  # shows the fixed scene; the trainer's default for fixed scenes
+# The trainer's default for random scenes, by scene name (relative to student_rl); made by probe_scenes.py
+RANDOM_PROBES = {"x02_bush_natural": "probes/probe_x02_bush_natural_2cam.npz"}
 ARRAY_KEYS = ("observation", "observation_sensor", "action")
 META_KEY = "meta_json"  # the metadata, as a JSON string (loads without pickle)
 FORMAT = 1
@@ -333,12 +336,12 @@ def _check_arrays(where: str, observation, observation_sensor, action) -> int:
 
 
 def _source_config(run_dir: Path) -> dict:
-    """cameras and scene from the run's config.json (neither can change on --resume); {} without one."""
+    """cameras, scene and randomize_domain from the run's config.json as the run started; {} without one."""
     try:
         cfg = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return {key: cfg[key] for key in ("cameras", "scene") if isinstance(cfg, dict) and key in cfg}
+    return {key: cfg[key] for key in ("cameras", "scene", "randomize_domain") if isinstance(cfg, dict) and key in cfg}
 
 
 # ============================================================
@@ -360,7 +363,7 @@ def parse_args(argv=None):
     ap.add_argument("--seed", type=int, default=0, help="seed of the sample positions (default 0)")
     ap.add_argument("--out", type=Path, default=DEFAULT_PROBE,
                     help=f"output file (default student_rl/probes/{DEFAULT_PROBE.name}, the trainer's "
-                         "default --probe)")
+                         "default --probe for a fixed scene)")
     ap.add_argument("--force", action="store_true",
                     help="replace an existing output file; never a probe that runs have used (a new probe "
                          "gets a new name)")
@@ -408,7 +411,7 @@ def main(argv=None) -> None:
         probe_arg = out.relative_to(HERE).as_posix()  # the trainer tries the current directory, then student_rl/
     except ValueError:
         probe_arg = str(out)
-    print(f"train with --probe {probe_arg}" + (" (the trainer's default)" if out == DEFAULT_PROBE else ""))
+    print(f"train with --probe {probe_arg}" + (" (the trainer's default for a fixed scene)" if out == DEFAULT_PROBE else ""))
     if out.parent != PROBES_DIR or out.suffix != ".npz":
         print(f"note: {out} is not git-ignored (only student_rl/probes/*.npz is)")
 

@@ -15,7 +15,7 @@ negative even in a successful episode). The episode limit is the run's own (2000
                       setting, the video settings and the command line
     episodes.csv      one row per episode: seed, return, raw_return, length, success, ripe /
                       unripe picks, how many ripe and unripe fruits there were at the start and
-                      which were ripe
+                      which were ripe and the background
     steps_ep000.csv   one row per step: the action (action_4 is the gripper), the reward
                       (task_reward, student_rl/returns.py) and its running sum, the raw
                       environment reward and its terms, the shaping and its potentials, the fruit
@@ -41,6 +41,7 @@ close or reopen it, or start without it with --no-show; the files are written ei
     python fruit-gym/student_rl/evaluate_record.py --run fruit-gym/student_rl/runs/<run>   (from any folder)
     python -m student_rl.evaluate_record --run <run> --checkpoint <run>/checkpoint.pt --episodes 3   (from fruit-gym/)
     python fruit-gym/student_rl/evaluate_record.py --run <run> --ripe-fruits 2 --green-fruits 5
+    python fruit-gym/student_rl/evaluate_record.py --run <run> --randomize-domain   (a run trained on random scenes)
 
 Full resolution is slow and needs GPU memory: run it after training, not next to a
 training run on the same GPU. Measured on the RTX 3050 laptop with a trained policy, one
@@ -77,7 +78,8 @@ from .evaluate import _non_negative_int, _positive_int, build_parser, evaluate, 
 from .returns import EPISODE_REWARD_DEFINITION, task_reward
 from .ripe_fruits import GREEN_FRUIT_CHOICES, RIPE_FRUIT_CHOICES, RandomFruits
 from .third_person import CODECS, TEST_VIDEO_SIZE, ZOOM_A, EpisodeVideo, LiveView, screen_fit_size
-from .train_env import CAMERAS, REWARD_MODES, TrainEnvConfig, environment_fingerprint, make_train_env
+from .train_env import (CAMERAS, REWARD_MODES, TrainEnvConfig, environment_fingerprint, make_train_env,
+                        new_random_scene)
 
 DEFAULT_SEED = 17  # as the other evaluators; with --ripe-fruits / --green-fruits a new one is drawn
 DRM_AGENT = "student_rl.algorithms.drm_agent"
@@ -216,6 +218,7 @@ class EpisodeFiles:
         record["ripe_fruits_at_start"] = len(self._ripe_ids)
         record["unripe_fruits_at_start"] = self._unripe
         record["ripe_fruit_ids"] = " ".join(map(str, self._ripe_ids))
+        record["background"] = getattr(self.env.unwrapped, "_last_reset_stats", {}).get("background", "")
         self._close_episode()
 
     def close(self) -> None:
@@ -308,6 +311,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     physics_dt = args.physics_dt if args.physics_dt is not None else env_kwargs.get("physics_dt", 0.001)
     episode_limit = args.episode_limit or meta.get("env_config", {}).get("episode_limit") or 1000
     scene = meta.get("env_config", {}).get("scene", "original")  # with --randomize-domain: the random scenes built on it
+    if args.randomize_domain and not meta.get("env_config", {}).get("randomize_domain"):  # trained on the fixed scene
+        scene = new_random_scene(scene)
     video_episodes = args.episodes if args.video_episodes is None else min(args.video_episodes, args.episodes)
     reward_mode, reward_scales = _reward_settings(args.reward_mode, meta)
     own_reward = reward_mode == meta.get("env_config", {}).get("reward_mode")
@@ -344,9 +349,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                          codec=args.codec, antialias=args.antialias, shadow_size=args.shadow_size, live=live,
                          reward_label="reward" if own_reward else f"reward ({reward_mode})")
     if meta.get("env_config", {}).get("randomize_domain") and not args.randomize_domain:
-        print("warning: this run was trained with --randomize-domain, but it is tested on its stage-1 scene; "
-              "add --randomize-domain to test it on random scenes (with --seed 100000 --episodes 5: "
-              "the scenes of its eval.csv)")
+        print("warning: this run was trained with --randomize-domain, but it is tested on its stage-1 scene with "
+              "the background campus, which runs with the 5 natural backgrounds never see; add --randomize-domain to "
+              "test it on random scenes (with --seed 100000 --episodes 5: the scenes of its eval.csv)")
     print(f"reward: {reward_mode}" + (" (the one this run was trained with)" if own_reward else
                                       " (not a run's training reward: do not compare it with eval.csv)"))
     if new_seed:

@@ -1,9 +1,9 @@
-"""The random scenes of stage 2 (--randomize-domain with the scene x02_bush).
+"""The random scenes of stage 2 (--randomize-domain on the bush of stage 1).
 
-configs/x02_bush_random.yaml: the depth spread of the stage-1 bush, leaves that never cover or touch a
-strawberry, every ripe fruit in reach and one in view, unripe berries without red, a level arm start;
-and the easy start's wishes (env.reset options places, random_look, background).  The schedule itself is tested in
-test_easy_start.py.
+configs/x02_bush_natural.yaml: the depth spread of the stage-1 bush, leaves that never cover or touch a
+strawberry, every ripe fruit in reach and one in view, unripe berries without red, a level arm start,
+5 natural backgrounds; and the easy start's wishes (env.reset options places, random_look, background).
+The schedule itself and the lists of backgrounds are tested in test_easy_start.py.
 """
 
 from pathlib import Path
@@ -13,19 +13,22 @@ import mujoco
 import numpy as np
 import pytest
 import yaml
+from PIL import Image
 
 from fruit_gym.randomisers import LeavesOffFruit, LookRandomiser, RipeInReach
 from fruit_gym.randomisers.factory import build_randomisers
 from fruit_gym.randomisers.leaves import leaf_plant_roots, plant_geoms
+from fruit_gym.randomisers.textures import _cross_to_strip
 from student_rl import easy_start, scene_log
 from student_rl.drm_adapter import FruitGymWrapper
 from student_rl.train_env import CAMERAS, TrainEnvConfig, make_train_env
 
 CONFIGS = Path(fruit_gym.__file__).resolve().parent / "configs"
+FIVE = ["field_2.png", "field_3.png", "field_5.png", "forest.png", "park.png"]
 
 
 def make(randomize_domain):
-    return make_train_env(TrainEnvConfig(seed=17, episode_limit=2000, scene="x02_bush", resolution=84,
+    return make_train_env(TrainEnvConfig(seed=17, episode_limit=2000, scene="x02_bush_natural", resolution=84,
                                          randomize_domain=randomize_domain, reward_mode="potential_v3pro"))
 
 
@@ -114,7 +117,8 @@ def flat(tree, name=""):
 
 def test_settings_are_pinned():
     """Runs are resumed and evaluated by the scene's NAME, so the file of a run must never change: a
-    new kind of random scenes needs a new file and a new name (train_env.RANDOM_SCENES)."""
+    new kind of random scenes needs a new file and a new name (train_env.RANDOM_SCENES).
+    (x02_bush_natural.yaml is this file with 5 backgrounds: test_easy_start.py.)"""
     old, new = (flat(yaml.safe_load((CONFIGS / name).read_text(encoding="utf-8"))["domain_randomization"])
                 for name in ("multi_strawb.yaml", "x02_bush_random.yaml"))
     changed = {k: new[k] for k in new if new[k] != old.get(k) and not k.startswith("look.normal.")
@@ -168,6 +172,7 @@ def test_ripe_fruit_is_in_reach_and_in_view_and_leaves_never_cover_or_touch(env,
     if options is not None:  # the normal look always has the table, the random look only sometimes
         assert model.geom("table").contype[0] == 1
     stats = u._last_reset_stats
+    assert stats["background"] in FIVE
     assert stats["leaf_plants"] == len(leaf_plant_roots(model)) and stats["leaf_plants_hidden"] <= 1
 
     # and it stays like that: nothing is pushed out of anything in the first second
@@ -204,9 +209,9 @@ def test_wishes_reach_the_scene_and_last_one_reset(env, stage_1):
     fully_random, sky = plants(u), u._last_reset_stats["background"]
     assert u._last_reset_stats["places"] == 1.0 and u._last_reset_stats["random_look"]
 
-    # the normal look: the same plants, with the background, the light and the table of stage 1
+    # the normal look: the same plants in front of field_2, with the light and the table of stage 1
     trained.reset(seed=7, options={"places": 1.0, "random_look": False})
-    assert same_plants(plants(u), fully_random) and u._last_reset_stats["background"] == "campus.png"
+    assert same_plants(plants(u), fully_random) and u._last_reset_stats["background"] == "field_2.png"
     table, fixed_table = u.model.geom("table"), stage_1.model.geom("table")
     np.testing.assert_allclose(table.rgba, fixed_table.rgba, atol=1e-4)
     for name in ("light0", "table"):
@@ -216,13 +221,18 @@ def test_wishes_reach_the_scene_and_last_one_reset(env, stage_1):
     for name in ("diffuse", "ambient", "specular"):
         np.testing.assert_allclose(getattr(u.model.vis.headlight, name), getattr(stage_1.model.vis.headlight, name),
                                    atol=1e-4)
-    np.testing.assert_array_equal(u.model.tex_data[:300_000], stage_1.model.tex_data[:300_000])
+    picture = u.model.tex_data[:300_000].copy()  # the background is the first texture
+    with Image.open(Path(u.xml_path) / "textures" / "skyboxes" / "campus.png") as image:  # stage 1 still has campus
+        campus = _cross_to_strip(image.convert("RGB"), int(u.model.tex_width[0]), int(u.model.tex_height[0]))
+    np.testing.assert_array_equal(stage_1.model.tex_data[:300_000], np.asarray(campus).reshape(-1)[:300_000])
+    assert not np.array_equal(picture, stage_1.model.tex_data[:300_000])
 
     # a background of the list, and the places of the stage-1 scene
-    assert easy_start.backgrounds_of(env) == (21, 0)
-    trained.reset(seed=7, options={"places": 0.0, "random_look": True, "background": 0})
     look = next(r for r in u._randomisers if isinstance(r, LookRandomiser))
-    assert u._last_reset_stats["background"] == look.backgrounds[0].name
+    assert [path.name for path in look.backgrounds] == FIVE and easy_start.backgrounds_of(env) == (5, 0)
+    trained.reset(seed=7, options={"places": 0.0, "random_look": True, "background": 0})
+    assert u._last_reset_stats["background"] == "field_2.png"
+    np.testing.assert_array_equal(u.model.tex_data[:300_000], picture)
     ours, theirs = (m.model.body_pos[fruit_plants(m)] for m in (u, stage_1))
     n = min(len(ours), len(theirs))
     np.testing.assert_allclose(ours[:n], theirs[:n], atol=2e-4)
@@ -238,7 +248,7 @@ def test_unknown_wishes_are_refused(env, stage_1):
         env.reset(seed=7, options={"place": 0.5})
     with pytest.raises(ValueError, match="do not know"):
         stage_1.reset(seed=17, options={"places": 0.5})
-    for wrong in ({"places": 1.5}, {"background": 21}):
+    for wrong in ({"places": 1.5}, {"background": 5}):
         with pytest.raises(ValueError):
             env.reset(seed=7, options=wrong)
 

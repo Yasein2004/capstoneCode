@@ -6,6 +6,7 @@ devel/
 test/*videos*/
 MUJOCO_LOG.TXT
 student_rl/runs/
+student_rl/plots/
 student_rl/checkpoints/
 student_rl/videos/
 student_rl/probes/*.npz

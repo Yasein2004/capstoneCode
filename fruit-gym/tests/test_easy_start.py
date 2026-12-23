@@ -10,38 +10,110 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import yaml
 
+from fruit_gym.randomisers.textures import SkyboxRandomiser
 from student_rl import easy_start, scene_log
-from student_rl.train_env import TrainEnvConfig, random_scenes_sha256
+from student_rl.train_env import CONFIG_DIR, SCENES, TrainEnvConfig, random_scenes_sha256
+
+SKYBOXES = CONFIG_DIR.parent / "envs" / "xmls" / "textures" / "skyboxes"
 
 
-def options(episode, seed=17):
+def options(episode, seed=17, backgrounds=(5, 0)):
     """The options of training episode `episode` (from 0) with the trainer's own numbers."""
-    return easy_start.scene_options(episode, seed=seed, first_places=0.2, places_episodes=200, first_looks=1,
-                                    more_looks=1, backgrounds=(21, 4))
+    return easy_start.scene_options(episode, seed=seed, first_places=0.2, places_episodes=400, first_looks=1,
+                                    more_looks=0.5, backgrounds=backgrounds)
+
+
+def settings(name):
+    return yaml.safe_load((CONFIG_DIR / name).read_text(encoding="utf-8"))["domain_randomization"]
+
+
+# ---------------------------------------------------------------------------
+# the 5 backgrounds
+# ---------------------------------------------------------------------------
+
+def test_training_and_final_test_show_the_same_5_backgrounds():
+    five = settings("x02_bush_natural.yaml")["skybox"]["images"]
+    assert five == ["field_2.png", "field_3.png", "field_5.png", "forest.png", "park.png"]
+    assert settings("final_test.yaml")["skybox"]["images"] == five
+    assert [path.name for path in SkyboxRandomiser(SKYBOXES, five)._skyboxes] == five
+    with pytest.raises(FileNotFoundError, match="no_such.png"):
+        SkyboxRandomiser(SKYBOXES, ["park.png", "no_such.png"])
+
+
+def test_the_natural_scenes_differ_only_in_the_backgrounds():
+    new, before = settings("x02_bush_natural.yaml"), settings("x02_bush_random.yaml")
+    assert new["look"]["normal"].pop("background") == "field_2.png" in new["skybox"].pop("images")
+    assert before["look"]["normal"].pop("background") == "campus.png"
+    assert new == before
+    assert SCENES["x02_bush_natural"] is SCENES["x02_bush"]  # the fixed scene
+
+
+@pytest.mark.parametrize("trained_on_random_scenes, scene", [(False, "x02_bush_natural"), (True, "x02_bush")])
+def test_evaluators_show_the_5_backgrounds_or_the_runs_own(trained_on_random_scenes, scene, tmp_path, monkeypatch):
+    """--randomize-domain with a stage-1 run gives the scenes of new runs; the run started on 2026-12-23 at
+    06:33 is tested on its own scenes with 21 backgrounds."""
+    import torch
+
+    from student_rl import evaluate_multicam, evaluate_record
+
+    class Built(Exception):
+        pass
+
+    def stop_here(config):
+        raise Built(config.scene)
+
+    meta = {"env_config": {"scene": "x02_bush", "randomize_domain": trained_on_random_scenes},
+            "env_kwargs": {"randomize_domain": trained_on_random_scenes}, "cameras": ["wrist1", "wrist2"]}
+    torch.save({"meta": meta, "step": 1}, tmp_path / "best.pt")
+    for module, args in ((evaluate_record, ["--out-dir", str(tmp_path / "out")]),
+                         (evaluate_multicam, ["--agent", "student_rl.algorithms.drm_agent"])):
+        monkeypatch.setattr(module, "make_train_env", stop_here)
+        with pytest.raises(Built, match=f"^{scene}$"):
+            module.main(["--checkpoint", str(tmp_path / "best.pt"), "--randomize-domain", *args])
+
+
+def test_finished_runs_keep_all_backgrounds():
+    """The fixed scene draws its background (campus) from the whole folder: another number of files there
+    would silently change the scene of stage 1."""
+    assert len(SkyboxRandomiser(SKYBOXES)._skyboxes) == 21
+    for name in ("multi_strawb.yaml", "x02_bush_random.yaml"):
+        assert settings(name)["skybox"] == {"enabled": True}
 
 
 # ---------------------------------------------------------------------------
 # the schedule
 # ---------------------------------------------------------------------------
 
-def test_random_looks_begin_with_one_of_twenty_episodes_and_grow_by_one():
-    looks = np.array([options(n)["random_look"] for n in range(500)]).reshape(25, 20).sum(axis=1)
-    assert looks.tolist() == [*range(1, 21), *[20] * 5]  # all from episode 381 on = step 760,000
+def test_random_looks_begin_with_one_of_twenty_episodes_and_grow_by_one_every_40():
+    looks = np.array([options(n)["random_look"] for n in range(880)]).reshape(44, 20).sum(axis=1)
+    # 1, 1, 2, 2, ... 19, 19 and then all, from episode 761 on = step 1,520,000
+    assert looks.tolist() == [*np.repeat(range(1, 20), 2), *[20] * 6]
 
 
-def test_every_background_is_shown_once_before_any_comes_back():
-    shown = [options(n)["background"] for n in range(500) if options(n)["random_look"]]
-    assert len(shown) == 310
-    for first in range(0, len(shown) - 20, 21):
-        assert sorted(shown[first:first + 21]) == list(range(21))
-        assert shown[first + 20] == 4  # the background of the normal look comes last
+def test_the_growth_takes_twice_as_long_as_in_the_first_run():
+    """The run started on 2026-12-23 at 06:33: places full at step 400,000, looks at 760,000."""
+    places, looks = easy_start.places_share, easy_start.random_looks
+    assert all(places(2 * n, 0.2, 400) == places(n, 0.2, 200) for n in range(250))
+    assert [looks(b, 1, 0.5) for b in range(50)] == [looks(b // 2, 1, 1) for b in range(50)]
+    assert [looks(b, 1, 1) for b in range(25)] == [*range(1, 21), *[20] * 5]
+
+
+@pytest.mark.parametrize("count, normal", [(5, 0), (21, 0)])  # new runs, and the run started on 2026-12-23 at 06:33
+def test_every_background_is_shown_once_before_any_comes_back(count, normal):
+    episodes = [options(n, backgrounds=(count, normal)) for n in range(880)]
+    shown = [o["background"] for o in episodes if o["random_look"]]
+    assert len(shown) == 500
+    for first in range(0, len(shown) - count + 1, count):
+        assert sorted(shown[first:first + count]) == list(range(count))
+        assert shown[first + count - 1] == normal  # the background of the normal look comes last
     # a normal look has no background of its own
-    assert all(("background" in options(n)) == options(n)["random_look"] for n in range(100))
+    assert all(("background" in o) == o["random_look"] for o in episodes)
 
 
 def test_places_grow_in_a_line():
-    assert [round(options(n)["places"], 3) for n in (0, 50, 100, 199, 200, 499)] == [0.2, 0.4, 0.6, 0.996, 1.0, 1.0]
+    assert [round(options(n)["places"], 3) for n in (0, 100, 200, 399, 400, 999)] == [0.2, 0.4, 0.6, 0.998, 1.0, 1.0]
     assert easy_start.places_share(0, first=0.2, episodes=0) == 1.0
 
 
@@ -72,12 +144,39 @@ def test_a_new_randomised_run(trainer):
     cfg.finalize()
     cfg.validate()
     assert (cfg.easy_start_episode, cfg.num_eval_episodes) == (0, 5)
+    assert (cfg.first_places, cfg.places_episodes, cfg.first_looks, cfg.more_looks) == (0.2, 400, 1, 0.5)
     assert (cfg.eval_every_frames, cfg.eval_offset_frames) == (100_000, 10_000)
     assert trainer.Config.from_dict(json.loads(json.dumps(cfg.to_dict()))) == cfg
     kwargs = cfg.env_config().env_kwargs()
     json.dumps(kwargs)  # the trainer writes them to env_kwargs.json
-    assert Path(kwargs["config_path"]).name == "x02_bush_random.yaml" and Path(kwargs["config_path"]).is_file()
+    assert cfg.scene == "x02_bush_natural" and Path(kwargs["config_path"]) == CONFIG_DIR / "x02_bush_natural.yaml"
     assert "fixed_scene" not in kwargs
+
+
+@pytest.mark.parametrize("own", [{}, {"places_episodes": 200, "more_looks": 1}])  # new runs, and the run of 06:33
+def test_the_trainer_gives_every_episode_the_scene_of_its_settings(trainer, monkeypatch, own):
+    monkeypatch.setattr(easy_start, "backgrounds_of", lambda env: (5, 0))
+    cfg = trainer.Config(**own)
+    cfg.enter_stage_2(100)  # the easy start counts from this episode
+    seen, numbers = [], (0, 7, 41, 200, 399, 400, 500, 759, 760)
+    env = SimpleNamespace(env=None, reset=lambda seed, options=None: seen.append(options))
+    workspace = SimpleNamespace(cfg=cfg, env=env, seed_rng=np.random.default_rng(0), scene_log=None, diag=None)
+    for n in numbers:
+        workspace.global_episode = 100 + n
+        trainer.Workspace._reset_train(workspace)
+    growth = {"places_episodes": 400, "more_looks": 0.5, **own}
+    assert seen == [easy_start.scene_options(n, seed=17, first_places=0.2, first_looks=1, backgrounds=(5, 0), **growth)
+                    for n in numbers]
+
+
+def test_the_run_with_21_backgrounds_goes_on_with_them(trainer):
+    """The run started on 2026-12-23 at 06:33 has the scene x02_bush in its checkpoint."""
+    saved = trainer.Config(scene="x02_bush", randomize_domain=True, easy_start_episode=0, places_episodes=200,
+                           more_looks=1).to_dict()
+    cfg = trainer.Config.from_dict(json.loads(json.dumps(saved)))
+    assert cfg.scene == "x02_bush"
+    assert (cfg.places_episodes, cfg.more_looks) == (200, 1)  # and with its own, faster growth
+    assert Path(cfg.env_config().env_kwargs()["config_path"]) == CONFIG_DIR / "x02_bush_random.yaml"
 
 
 def test_the_old_random_scenes_stay_as_they_were(trainer):
@@ -102,7 +201,7 @@ def test_stage_1_runs_keep_their_config_file(trainer):
 def test_the_easy_start_of_a_switched_run_counts_from_the_switch(trainer):
     cfg = trainer.Config()
     cfg.enter_stage_2(100)
-    assert cfg.easy_start_episode == 100 and cfg.eval_offset_frames == 10_000
+    assert cfg.easy_start_episode == 100 and cfg.eval_offset_frames == 10_000 and cfg.scene == "x02_bush_natural"
 
 
 @pytest.mark.parametrize("every, offset, steps", [
@@ -129,7 +228,7 @@ def test_resume_refuses_changed_random_scenes(trainer, tmp_path):
     with pytest.raises(SystemExit, match="have changed since it was saved"):
         trainer.main(["--resume", str(tmp_path)])
     assert (tmp_path / "train.csv").read_text() == "frame\n10\n20\n"  # refused before anything is trimmed
-    assert random_scenes_sha256("x02_bush") != random_scenes_sha256("original")
+    assert len({random_scenes_sha256(scene) for scene in SCENES}) == 3
 
 
 @pytest.mark.parametrize("cut", [b"6000,1", b"6000", b"\0\0\0\0", b""])
@@ -169,6 +268,34 @@ def test_older_random_scenes_count_as_fully_random():
     env.unwrapped = env
     facts = scene_log.scene_facts(env, 3)
     assert (facts["places"], facts["random_look"], facts["attempts"], facts["leaf_plants"]) == (1.0, 1, 1, "")
+
+
+def test_rows_that_wait_are_written_at_the_end(tmp_path, capsys):
+    log = scene_log.SceneLog(tmp_path, scene_log.EVAL_FILE, scene_log.EVAL_COLUMNS)
+    assert not log.path.exists()  # a new run gets no empty file
+    log.path.mkdir()  # cannot be opened
+    log.write([{"frame": 10}])
+    log.path.rmdir()
+    log.close()
+    assert log.path.read_text().split() == [",".join(scene_log.EVAL_COLUMNS), "10,,,,,,,,"]
+    resumed = scene_log.SceneLog(tmp_path, scene_log.EVAL_FILE, scene_log.EVAL_COLUMNS)
+    assert resumed._file is not None  # held open from the start of a resumed run
+    resumed.close()
+    assert len(log.path.read_text().split()) == 2
+
+
+@pytest.mark.parametrize("schedule, episode", [
+    ((0.2, 400, 1, 0.5), 760), ((0.2, 200, 1, 1), 380), ((0.2, 400, 20, 0), 400), ((1.0, 400, 20, 0), 0),
+    ((0.2, 400, 1, 0), None)])
+def test_from_when_on_the_scenes_are_fully_random(schedule, episode):
+    first_places, places_episodes, first_looks, more_looks = schedule
+    assert easy_start.fully_random_from(*schedule) == episode
+    random = lambda n: (easy_start.places_share(n, first_places, places_episodes) >= 1  # noqa: E731
+                        and easy_start.random_looks(n // easy_start.BLOCK, first_looks, more_looks) >= easy_start.BLOCK)
+    if episode is None:
+        assert not random(100_000)
+    else:
+        assert random(episode) and (episode == 0 or not random(episode - 1))
 
 
 def test_a_locked_file_never_stops_the_training(tmp_path, capsys):

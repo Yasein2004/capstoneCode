@@ -178,6 +178,7 @@ def test_evaluate_record_draws_a_new_seed_and_reports_it(tmp_path, capsys):
     assert [int(r["seed"]) for r in rows] == [seed, seed + 1]
     assert all((r["ripe_fruits_at_start"], r["unripe_fruits_at_start"]) == ("2", "3") for r in rows)
     assert all(len(r["ripe_fruit_ids"].split()) == 2 for r in rows)
+    assert {r["background"] for r in rows} == {"campus.png"}  # the light, the sky and the table of the stage-1 scene
     assert (summary["ripe_fruits"], summary["green_fruits"]) == (2, 3)
     assert f"add --seed {seed} for the same scenes" in capsys.readouterr().out
     assert summary["command"][-2:] == ["--seed", str(seed)]

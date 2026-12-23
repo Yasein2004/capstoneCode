@@ -1,4 +1,5 @@
 """scenes.csv: one row per episode of a randomised run, and a short progress report from it.
+eval_episodes.csv: one row per evaluation episode of every run (eval.csv has only their means).
 
 Every training episode of stage 2 has another scene, and the scenes get harder during the easy start
 (student_rl/easy_start.py). The picks alone therefore do not show whether the agent learns: this file
@@ -28,6 +29,13 @@ COLUMNS = (
     "attempts",            # scenes drawn until one could be used
     "steps", "ripe_picked", "unripe_picked",
 )
+EVAL_FILE = "eval_episodes.csv"
+EVAL_COLUMNS = (  # and then the sum of every reward term over the episode, named as in train.csv
+    "frame", "episode", "seed",                           # step of the evaluation, number within it, reset seed
+    "success", "ripe_picked", "unripe_picked",
+    "episode_reward", "raw_episode_reward",               # without and with the shaping (student_rl/returns.py)
+    "episode_length",
+)
 
 
 def scene_facts(env, seed: int) -> dict:
@@ -44,21 +52,24 @@ def scene_facts(env, seed: int) -> dict:
 
 
 class SceneLog:
-    """Appends rows to scenes.csv. The file stays open, so that Excel can open it only read-only. If it
-    cannot be opened at all, the training goes on: the rows wait and are written with the next ones."""
+    """Appends rows to scenes.csv, or to another such file of the run. The file stays open, so that Excel can
+    open it only read-only. If it cannot be opened at all, the training goes on: the rows wait and are
+    written with the next ones."""
 
-    def __init__(self, run_dir: Path):
-        self.path = Path(run_dir) / FILE
+    def __init__(self, run_dir: Path, name: str = FILE, columns=COLUMNS):
+        self.path, self.columns = Path(run_dir) / name, tuple(columns)
         self._file = None
         self._waiting: list[dict] = []
         self._warned = False
+        if self.path.is_file():  # a resumed run: held open from the start, or Excel could lock it until the next row
+            self.write([])
 
     def write(self, rows: list[dict]) -> None:
         self._waiting += rows
         try:
             if self._file is None:
                 self._file = self.path.open("a", newline="")
-            writer = csv.DictWriter(self._file, fieldnames=COLUMNS, restval="", extrasaction="ignore")
+            writer = csv.DictWriter(self._file, fieldnames=self.columns, restval="", extrasaction="ignore")
             if self._file.tell() == 0:
                 writer.writeheader()
             writer.writerows(self._waiting)
@@ -66,8 +77,20 @@ class SceneLog:
             self._waiting, self._warned = [], False
         except OSError as exc:
             if not self._warned:
-                print(f"warning: {FILE} cannot be written now ({exc}); its rows are kept for later")
+                print(f"warning: {self.path.name} cannot be written now ({exc}); its rows are kept for later")
                 self._warned = True
+
+    def close(self) -> None:
+        """Write the rows that still wait. Never raises."""
+        if self._waiting:
+            self.write([])
+        if self._waiting:
+            print(f"warning: {len(self._waiting)} rows of {self.path.name} could not be written")
+        try:
+            if self._file is not None:
+                self._file.close()
+        except OSError:
+            pass
 
 
 # ------------------------------------------------------------------------------------- report
@@ -89,7 +112,8 @@ def report(run_dir: Path, per: int = 50_000) -> str:
     with (Path(run_dir) / FILE).open(newline="") as f:
         rows = list(csv.DictReader(f))
     train = [r for r in rows if r["split"] == "train"]
-    lines = ["Training episodes with at least one ripe pick (the scenes get harder until about step 760,000):",
+    lines = ["Training episodes with at least one ripe pick (the scenes get harder until about step 1,520,000; in the "
+             "run of 2026-12-23, 06:33, until 760,000):",
              f"{'steps':>19} {'places':>7} {'random look':>12} {'normal look':>16} {'random look':>16} {'ripe picked':>12}"]
     blocks = sorted({(int(float(r["frame"])) - 1) // per for r in train})
     for b in blocks:

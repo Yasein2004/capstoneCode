@@ -26,6 +26,7 @@ gym = pytest.importorskip("gymnasium")
 
 from student_rl import diagnostics_log as dl  # noqa: E402
 from student_rl import probe as probe_tool  # noqa: E402
+from student_rl import scene_log  # noqa: E402
 
 torch.set_num_threads(2)
 
@@ -330,8 +331,32 @@ def test_probe_warnings_do_not_stop_a_run(new_run, capsys):
     sha = probe_tool.save_probe(make_probe(meta={}), path)  # no source cameras, sizes from the arrays
     seen, cfg = new_run("--probe", str(path), "--randomize-domain", "--tag", "warn")
     out = capsys.readouterr().out
-    assert "order unchecked" in out and "randomises its scenes" in out
+    assert "order unchecked" in out and "does not record the scenes it shows" in out
     assert (cfg["probe_path"], cfg["probe_sha256"]) == ("nocams.npz", sha) and seen["probe"] is not None
+
+
+def test_random_runs_have_a_default_probe_that_shows_their_scenes(new_run, capsys):
+    fixed_sha = write_probe(new_run.here / "probes" / "probe_x02_bush_2cam.npz")
+    natural = new_run.here / probe_tool.RANDOM_PROBES["x02_bush_natural"]
+    sha = write_probe(natural, seed=3, meta={"source_config": {
+        "cameras": list(CAMS), "scene": "x02_bush_natural", "randomize_domain": True}})
+    _, cfg = new_run("--randomize-domain", "--tag", "random")
+    assert (cfg["scene"], cfg["probe_path"], cfg["probe_sha256"]) == (
+        "x02_bush_natural", "probes/probe_x02_bush_natural_2cam.npz", sha)
+    assert new_run("--tag", "fixed")[1]["probe_sha256"] == fixed_sha
+    assert "it shows" not in capsys.readouterr().out  # each run has inputs of its own kind of scenes
+
+    _, cfg = new_run("--randomize-domain", "--probe", "probes/probe_x02_bush_2cam.npz", "--tag", "other")
+    assert cfg["probe_sha256"] == fixed_sha
+    assert "it shows the fixed scene x02_bush, this run trains in the random scenes x02_bush_natural" in \
+        capsys.readouterr().out
+    natural.unlink()
+    _, cfg = new_run("--randomize-domain", "--tag", "missing")
+    out = capsys.readouterr().out
+    assert "python -m student_rl.probe_scenes --run" in out and "--probe probes/probe_x02_bush_natural_2cam.npz" in out
+    assert "copy that run's probe.npz to student_rl/probes/probe_x02_bush_natural_2cam.npz" in out
+    assert "the training scenes are fully random from about step 1,520,000; this run ends before that" in out
+    assert (cfg["probe_path"], cfg["probe_sha256"]) == ("", "")
 
 
 # ------------------------------------------------------------ --resume
@@ -389,6 +414,42 @@ def test_a_plain_resume_of_a_truly_old_run_is_not_refused_and_adds_nothing(resum
     assert sorted((p.relative_to(run_dir), p.stat().st_size) for p in run_dir.rglob("*") if p.is_file()) == before
     stored = cfg.to_dict()  # what config_resume_*.json and the checkpoints then record
     assert stored["dormancy_diagnostics"] is False and stored["probe_path"] == stored["probe_sha256"] == ""
+
+
+def test_a_finished_training_without_its_last_evaluation_can_be_resumed(resume, trainer, tmp_path):
+    cfg = trainer.Config(num_train_frames=1_000_000, probe_path="", probe_sha256="")
+    run_dir = tmp_path / "run"
+    checkpoint(trainer, run_dir, json.loads(json.dumps(cfg.to_dict())), step=1_000_000)
+    write_csv(run_dir / "eval.csv", ["episode", "frame"], [[1, 980_000]])  # Ctrl+C in the evaluation at the end
+    assert resume(run_dir)["cfg"].num_train_frames == 1_000_000
+    write_csv(run_dir / "eval.csv", ["episode", "frame"], [[1, 980_000], [2, 1_000_000]])
+    with pytest.raises(SystemExit, match="pass --frames larger"):
+        trainer.main(["--resume", str(run_dir)])
+
+
+def test_the_last_evaluation_is_made_again_after_ctrl_c(trainer, build, tmp_path):
+    cfg = small_cfg(trainer, probe_path="", probe_sha256="")
+    run = tmp_path / "run"
+    ws = build(cfg, run)
+    evaluate = ws.evaluate
+
+    def ctrl_c(final=False):
+        if final:
+            raise KeyboardInterrupt
+        evaluate(final)
+
+    ws.evaluate = ctrl_c
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            ws.train()
+        ws.save()  # main()'s Ctrl+C handler
+    finally:
+        ws.close()
+    assert trainer._last_frame(run / "eval.csv") == 90 and trainer._last_frame(run / "none.csv") == 0
+    ws, _ = train_run(build, cfg, run, load=True)
+    assert ws.global_step == 100 and trainer._last_frame(run / "eval.csv") == 100
+    assert [r["frame"] for r in read_csv(run / scene_log.EVAL_FILE)[1]] == ["30"] * 2 + ["60"] * 2 + ["90"] * 2 + ["100"] * 2
+    assert len(read_csv(run / "train.csv")[1]) == 10
 
 
 def test_a_resumed_run_with_diagnostics_but_no_probe_gets_no_probe_check(resume, trainer, tmp_path, monkeypatch):
@@ -1605,6 +1666,67 @@ def test_train_and_eval_csv_keep_their_columns(trainer, build, tmp_path):
     columns = read_csv(tmp_path / "run" / "train.csv")[0]
     assert {c for c in columns if not c.startswith("r_")} == TRAIN_COLUMNS
     assert read_csv(tmp_path / "run" / "eval.csv")[0] == EVAL_COLUMNS
+
+
+def test_eval_episodes_csv_has_every_evaluation_episode(trainer, build, tmp_path, monkeypatch):
+    class WithTerms(FakeEnv):
+        def step(self, action):
+            obs, reward, terminated, truncated, info = super().step(action)
+            return obs, reward, terminated, truncated, {**info, "r_red": reward}
+
+    monkeypatch.setattr(trainer, "make_train_env", WithTerms)
+    cfg = small_cfg(trainer, probe_path="", probe_sha256="")
+    ws = build(cfg, tmp_path / "run")
+    ws.env.env.fail_at = (cfg.eval_seed + 1, 4)  # Ctrl+C in the 2nd episode of the first evaluation: no rows
+    with pytest.raises(KeyboardInterrupt):
+        ws.train()
+    path = tmp_path / "run" / scene_log.EVAL_FILE
+    assert not path.exists()
+    ws.env.env.fail_at = None
+    try:
+        ws.evaluate()  # at step 30
+        ws.global_step = 60
+        ws.evaluate()
+    finally:
+        ws.close()
+    columns, rows = read_csv(path)
+    assert tuple(columns) == scene_log.EVAL_COLUMNS + ws.reward_terms
+    assert [(r["frame"], r["episode"], r["seed"]) for r in rows] == [
+        (str(step), str(i), str(cfg.eval_seed + i)) for step in (30, 60) for i in (0, 1)]
+    assert {(r["success"], r["ripe_picked"], r["unripe_picked"], r["episode_length"]) for r in rows} == {("0", "3", "1", "10")}
+    for r in rows:  # the term is the whole reward here
+        assert float(r["r_red"]) == pytest.approx(float(r["raw_episode_reward"])) and float(r["r_dist"]) == 0.0
+    for e in read_csv(tmp_path / "run" / "eval.csv")[1]:  # eval.csv holds the means of these rows
+        own = [r for r in rows if r["frame"] == e["frame"].split(".")[0]]
+        for name in ("episode_reward", "raw_episode_reward"):
+            assert np.mean([float(r[name]) for r in own]) == pytest.approx(float(e[name]), rel=1e-5)
+    trainer._trim_csv(path, 30)  # --resume from step 30
+    assert [r["frame"] for r in read_csv(path)[1]] == ["30", "30"]
+
+
+def test_the_plots_read_what_the_trainer_writes(trainer, build, tmp_path):
+    """A run of the trainer itself, read by student_rl/plotting: a changed file or column would fail here."""
+    pytest.importorskip("pandas")
+    plots = pytest.importorskip("student_rl.plotting.runs")
+    cfg = small_cfg(trainer, probe_path="probes/x.npz", probe_sha256="ab" * 32)
+    folder = tmp_path / "run"
+    ws, _ = train_run(build, cfg, folder, probe=make_probe(n=12))
+    (folder / "config.json").write_text(json.dumps(cfg.to_dict()), encoding="utf-8")
+    run = plots.Run(folder).load()
+    assert run.kind == "fixed_x02_bush" and run.done and not run.no_dormancy and not run.notes
+    assert run.n_blocks == 3 and len(run.train) == 10  # blocks of 40 steps, episodes of 10
+    assert run.block("ripe").value.tolist() == [3.0, 3.0, 3.0] and run.at_least(3).value.tolist() == [100.0] * 3
+    assert run.eval.step.tolist() == [30, 60, 90, 100] and len(run.eval_rows) == 8  # two episodes each
+    assert run.evaluation("ripe").value.tolist() == [3.0, 3.0, 3.0] and run.first_pick() == 3
+    assert run.steps_to_first_pick(0) == 3.0 and run.reward_part("touching").finished.all()
+    rows = [r for r in read_csv(folder / "dormancy.csv")[1] if r["source"] == "probe" and r["phase"] == "regular"
+            and (r["network"], r["part"], r["layer"], float(r["tau"])) == ("actor", "all", "all", 0.025)]
+    for source in (plots.OWN, plots.SAME):
+        assert run.measured(source).any() and run.dormancy("actor", "all", 0.025, source=source) is not None
+    last = [100 * float(r["dormant_ratio"]) for r in rows if 80 < int(r["step"]) <= 100]
+    assert run.dormancy("actor", "all", 0.025, source=plots.SAME).value[2] == pytest.approx(np.mean(last))
+    assert set(run.jumps) == set(plots.JUMP_PARTS) and list(run.jumps["actor"].index) == [40, 80]
+    assert run.alpha is not None and len(run.alpha) == 2 and run.inputs() == {}
 
 
 def test_a_copy_that_differs_from_the_checked_probe_stops_the_start(new_run, trainer, monkeypatch):

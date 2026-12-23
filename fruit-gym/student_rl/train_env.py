@@ -56,11 +56,23 @@ SCENES: dict[str, dict | None] = {
 }
 
 
+# "x02_bush_natural": the fixed scene is x02_bush; the random scenes have 5 backgrounds instead of 21.
+SCENES["x02_bush_natural"] = SCENES["x02_bush"]
+
 # The random scenes (randomize_domain True) that belong to a scene: their settings file in
 # fruit_gym/configs, None = the environment's default multi_strawb.yaml (every randomised run before
 # 2026-12-23). A run stores the scene NAME, so never change a file that a run used: add a new scene.
-RANDOM_SCENES: dict[str, str | None] = {"original": None, "x02_bush": "x02_bush_random.yaml"}
+# x02_bush: only the run started on 2026-12-23 at 06:33; everything new gets x02_bush_natural
+# (new_random_scene).
+RANDOM_SCENES: dict[str, str | None] = {"original": None, "x02_bush": "x02_bush_random.yaml",
+                                        "x02_bush_natural": "x02_bush_natural.yaml"}
 CONFIG_DIR = Path(fruit_gym.__file__).resolve().parent / "configs"
+
+
+def new_random_scene(scene: str) -> str:
+    """The scene name of a new randomised run on `scene`, and for testing a run that was trained on this
+    fixed scene on random scenes: on the bush the scenes with 5 backgrounds."""
+    return "x02_bush_natural" if scene == "x02_bush" else scene
 
 
 @dataclass(frozen=True)
@@ -96,7 +108,7 @@ class TrainEnvConfig:
     #   (RewardConfig.task_records): r_progress, 100 per metre of new best min_i(d_i + rho_i) to the
     #   ripe stems still to pick (not while empty jaws are closed; restarts at each pick), and r_ready,
     #   up to 10 per ripe fruit per episode for bringing its stem, alone and clean, between open jaws.
-    reward_mode: str = "potential"
+    reward_mode: str = "potential_v3pro"  # the newest; also the trainer's default
     reward_scales: dict[str, float] = field(default_factory=dict)
     physics_dt: float = 0.001
     # the fixed scene (SCENES), or with randomize_domain the random scenes built on it (RANDOM_SCENES)

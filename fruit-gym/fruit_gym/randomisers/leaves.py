@@ -1,4 +1,4 @@
-"""Leaf plants that never cover the strawberries (the random scenes of x02_bush_random.yaml).
+"""Leaf plants that never cover the strawberries (the random scenes of the bush, configs/x02_bush_natural.yaml).
 
 While the plants settle, the leaf plants touch nothing, so every plant sags freely.  Afterwards each
 leaf plant is moved as a whole to the nearest free place (its own place first): the sag does not

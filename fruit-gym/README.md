@@ -101,7 +101,7 @@ finally:
 
 The top-level `student_rl` package is a framework-neutral place for testing a student's deep reinforcement learning code against `PickMultiStrawbHardEnv-v1`. It supplies a single-environment factory, a stable RGB-plus-state observation adapter, a plug-in evaluator, and a random-action integration example. It does not supply a learning algorithm or require PyTorch, JAX, TensorFlow, Stable-Baselines3, ROS, or robot hardware.
 
-See [`student_rl/README.md`](student_rl/README.md) for the observation and action contracts, how to add an algorithm plug-in, how to create the environment from a training script, and how to evaluate a checkpoint.
+See [`student_rl/README.md`](student_rl/README.md) for the observation and action contracts, how to add an algorithm plug-in, how to create the environment from a training script, and how to evaluate a checkpoint. The figures and tables of the thesis are made by [`student_rl/plotting`](student_rl/plotting/README.md).
 
 ## Domain Randomization
 

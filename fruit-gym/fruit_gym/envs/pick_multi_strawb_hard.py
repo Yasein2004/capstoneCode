@@ -609,7 +609,7 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
 
     def reset(self, *, seed=None, options=None):
         """`options`: wishes for this one scene that the randomisers of the settings file understand
-        (configs/x02_bush_random.yaml: places, random_look, background).  Without options the scene is
+        (configs/x02_bush_natural.yaml: places, random_look, background).  Without options the scene is
         fully random; nothing is kept from an earlier reset."""
         options = dict(options or {})
         unknown = set(options) - {name for r in self._randomisers for name in r.options}
@@ -865,7 +865,7 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
             if not self._settle_fruit_before_snapshot():
                 continue
             if any(r.after_settle(self, rng) is False for r in self._randomisers):
-                continue  # this scene cannot be used (configs/x02_bush_random.yaml): draw the next one
+                continue  # this scene cannot be used (configs/x02_bush_natural.yaml): draw the next one
 
             self.red_blocks = sorted(self.ripe_ids)
             self.green_blocks = sorted(self.unripe_ids)

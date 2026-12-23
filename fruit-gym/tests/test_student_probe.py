@@ -223,6 +223,13 @@ def test_a_one_camera_buffer(tmp_path):
     np.testing.assert_array_equal(loaded["observation"], p["observation"])
 
 
+def test_the_metadata_say_whether_the_scenes_were_random(tmp_path):
+    run, _ = make_run(tmp_path / "run", [20] * 6)
+    config = json.loads((run / "config.json").read_text(encoding="utf-8"))
+    (run / "config.json").write_text(json.dumps({**config, "randomize_domain": True}), encoding="utf-8")
+    assert probe.build_probe(run, n=4, episodes=2)["meta"]["source_config"]["randomize_domain"] is True
+
+
 def test_bad_arguments_and_missing_directories(tmp_path):
     run, _ = make_run(tmp_path / "run", [20] * 6)
     for kwargs, message in ((dict(n=4, episodes=8), "at least episodes"), (dict(n=0), "positive"),
@@ -413,7 +420,8 @@ def test_probe_files_are_git_ignored_where_the_cli_writes_them():
     ignored = (PROJECT_ROOT / ".gitignore").read_text().splitlines()
     assert "student_rl/probes/*.npz" in ignored
     assert probe.PROBES_DIR == PROJECT_ROOT / "student_rl" / "probes"
-    assert probe.DEFAULT_PROBE.parent == probe.PROBES_DIR and probe.DEFAULT_PROBE.suffix == ".npz"
+    for path in (probe.DEFAULT_PROBE, *(probe.HERE / p for p in probe.RANDOM_PROBES.values())):
+        assert path.parent == probe.PROBES_DIR and path.suffix == ".npz"
 
 
 # ============================================================

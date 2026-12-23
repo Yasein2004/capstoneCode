@@ -78,7 +78,7 @@ def build_randomisers(cfg: Mapping, *, xml_dir: Path | str = "") -> List[Randomi
     # ---------------- skybox ------------------------------------------------
     if dr.get("skybox", {}).get("enabled", False):
         sky_dir = Path(xml_dir) / "textures" / "skyboxes"
-        look.append(SkyboxRandomiser(sky_dir))
+        look.append(SkyboxRandomiser(sky_dir, dr["skybox"].get("images")))
 
     # ---------------- lighting ---------------------------------------------
     if dr.get("lighting", {}).get("enabled", False):

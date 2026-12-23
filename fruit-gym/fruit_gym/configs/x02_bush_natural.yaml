@@ -1,0 +1,161 @@
+# Random scenes of stage 2 with 5 backgrounds, all of natural places (since 2026-12-23).
+#
+# Used by every new run with --randomize-domain on the bush of stage 1 (scene name x02_bush_natural,
+# student_rl/train_env.py). The final test (final_test.yaml) shows the same 5 backgrounds.
+# Different from x02_bush_random.yaml, the scenes of the run started on 2026-12-23 at 06:33:
+#   - 5 backgrounds instead of 21: field_2, field_3, field_5, forest and park (block `skybox`)
+#   - the normal look has the background field_2 instead of campus (block `look`)
+# Different from multi_strawb.yaml, the first random scenes:
+#   - the plants keep the depth spread of x02_bush: 2 cm instead of 6 cm
+#   - no leaf covers or touches a strawberry (block `leaves_off_fruit`, new)
+#   - a scene is drawn again when a ripe fruit is out of the gripper's reach (as in the final test) or
+#     when the gripper's cameras have no ripe berry in view at the start (block `ripe_in_reach`, new)
+#   - unripe berries have no red: g1 (nearly white), g2 and g3 as in the final test, not the pale u1 to
+#     u3, which are partly red; a third of the berries is ripe, as before
+#   - the arm starts level, no hard mode, arm speed +-20% instead of +-30%
+#   - an episode can ask for the normal look (block `look`, new) and for less far places
+#     (object_positions.places_centre): the easy start of the training, student_rl/easy_start.py
+# Do not change the values here while a run that uses them goes on: --resume would refuse that run. (The
+# run folder has a copy of the file.) For other random scenes make a new file and a new scene name.
+
+domain_randomization:
+  hard_mode:
+    enabled: false
+
+  # Background, light, table and plant colours belong together. Random by default; the normal look has
+  # the light and the table of the stage-1 scene (tests/test_stage2_scenes.py compares the numbers with
+  # it) and, of the 5 backgrounds, the one that looks most like that scene's (campus).
+  look:
+    normal:
+      background: field_2.png
+      light:
+        position: [1.22407, -0.151184, 1.797766]
+        diffuse: [0.191442, 0.109211, 0.214674]
+        ambient: [0.132045, 0.102922, 0.055819]
+        specular: [0.314959, 0.239595, 0.326644]
+        headlight_diffuse: [0.608448, 0.524242, 0.681748]
+        headlight_ambient: [0.203443, 0.262152, 0.234273]
+        headlight_specular: [0.06861, 0.123503, 0.110167]
+      table:
+        position: [0.635313, -0.00275, 0.836469]
+        rgba: [0.534271, 0.639224, 0.862259, 1.0]
+
+  # the ranges of the random look, as in multi_strawb.yaml, but with only these backgrounds
+  skybox:
+    enabled: true
+    images: ["field_2.png", "field_3.png", "field_5.png", "forest.png", "park.png"]
+
+  lighting:
+    enabled: true
+    position_range_low: [-0.8, -0.5, -0.05]
+    position_range_high: [1.2, 0.5, 0.2]
+    diffuse_range:
+      low: [0.05, 0.05, 0.05]
+      high: [0.3, 0.3, 0.3]
+    ambient_range:
+      low: [0.0, 0.0, 0.0]
+      high: [0.2, 0.2, 0.2]
+    specular_range:
+      low: [0.0, 0.0, 0.0]
+      high: [0.5, 0.5, 0.5]
+
+  table:
+    enabled: true
+    position_range_low: [-0.05, -0.02, -0.05]
+    position_range_high: [0.08, 0.02, 0.05]
+    p_absent: 0.5
+
+  vine_color:
+    enabled: true
+
+  action_scale:  # arm speed
+    enabled: true
+    pos_mult: 0.2
+    rot_mult: 0.2
+
+  robot_pose:  # arm start: place only; the agent cannot correct a tilt
+    enabled: true
+    position_range_low: [-0.04, -0.1, 0.00]
+    position_range_high: [0.04, 0.1, 0.10]
+    rotation_enabled: false
+
+  camera_pose:
+    enabled: true
+    position_range_low: [-0.005, -0.005, -0.005]
+    position_range_high: [0.005, 0.005, 0.005]
+    rotation_enabled: true
+    angle_range: [-0.01, 0.01]
+    yaw_only: false
+
+  strawberry_texture:
+    enabled: true
+    # drawn with equal chances: a third ripe (r), two thirds unripe, all of them green (g)
+    materials: ["r1", "r2", "r3", "g1", "g2", "g3", "g1", "g2", "g3"]
+
+  leaf_texture:
+    enabled: true
+
+  objects_count:
+    enabled: true
+    fruit_xmls: ["strawb_stiff.xml", "strawb_fork.xml", "strawb_fork_double.xml"]  # 1, 2 and 4 berries
+    leaf_xmls: ["leaves.xml"]
+    min_fruits: 7
+    max_fruits: 11
+    min_leaves: 4
+    max_leaves: 8
+    max_ripe: 5  # old name, not a limit: at least 5 berries in a scene, ripe or not (2 or more are ripe)
+    random_count: True
+
+  strawberry_mesh:
+    enabled: true
+    mesh_pool: ["sb_1", "sb_2", "sb_3", "sb_4", "sb_5"]
+
+  calyx_mesh:
+    enabled: true
+    mesh_pool: ["calyx_1", "calyx_2", "calyx_3", "calyx_4", "calyx_5"]
+
+  leaf_mesh:
+    enabled: true
+    mesh_pool: ["leaf_1", "leaf_2", "leaf_3", "leaf_4", "leaf_5"]
+
+  object_positions:
+    enabled: true
+    rotation_enabled: true
+    yaw_only: False
+    rotation_angle_range: [-0.08, 0.08]
+    position_range_low: [-0.15, -0.16, -0.25]
+    position_range_high: [0.1, 0.16, 0.1]
+    cluster_rotation_angle_range: [-0.1, 0.1]
+    position_deviation_std: [0.02, 0.06, 0.06]
+    # The easy start (student_rl/easy_start.py) begins near the places of the stage-1 scene: its shift
+    # of the cluster, and the offsets of its ten fruit plants in units of the spread (the last row is a
+    # free spot for an eleventh plant, which that scene does not have).
+    places_centre: [0.029024, -0.003375, 0.044524]
+    places_plants:
+      - [1.038, -0.879, -1.568]
+      - [0.306, 0.231, 0.083]
+      - [-1.117, 1.228, -1.315]
+      - [-0.116, -0.066, -0.652]
+      - [0.712, -1.147, 0.536]
+      - [-0.408, 0.91, 0.313]
+      - [2.284, -0.377, 0.477]
+      - [0.197, 0.186, 0.689]
+      - [1.398, -0.226, 1.148]
+      - [-0.277, -1.601, 0.515]
+      - [0.0, -1.4, -0.6]
+
+  object_scale:
+    enabled: true
+    fruit_scale_range: [0.5, 1.4]
+    leaf_scale_range: [0.2, 0.45]
+
+  # after the plants have settled, each leaf plant moves to the nearest place where it hides no berry
+  # from the wrist cameras and touches nothing (randomisers/leaves.py)
+  leaves_off_fruit:
+    enabled: true
+
+  # The scene is drawn again when a ripe stem hangs where the gripper may not go, or (in_view) when no
+  # ripe berry is in the picture of a wrist camera at the arm's start (randomisers/reach.py).
+  ripe_in_reach:
+    enabled: true
+    in_view: true

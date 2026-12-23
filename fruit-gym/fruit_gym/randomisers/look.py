@@ -1,8 +1,8 @@
 """The look of an episode: background, light, table and plant colours together.
 
-Used by settings with a `look` block (configs/x02_bush_random.yaml).  An episode has either a random
-look (the default) or the normal look: the background, light and table of the stage-1 scene and always
-the same shades of green.  The trainer asks for one with
+Used by settings with a `look` block (configs/x02_bush_natural.yaml).  An episode has either a random
+look (the default) or the normal look of that block: one background, the light and table of the stage-1
+scene and always the same shades of green.  The trainer asks for one with
 env.reset(options={"random_look": bool, "background": index}); see student_rl/easy_start.py.
 """
 

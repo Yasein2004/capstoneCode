@@ -35,8 +35,8 @@ from fruit_gym.randomisers.factory import build_randomisers
 RIPE_FRUIT_CHOICES = (1, 2, 3, 4, 5)
 GREEN_FRUIT_CHOICES = tuple(range(16))  # with 5 ripe ones: the 20 berries of the stage-1 scenes
 # clearly green ones only: the scenes' pale materials u1-u3 are partly red, so a berry turned unripe
-# would still look half ripe, and g1 looks almost white (the random scenes of x02_bush_random.yaml and
-# the final test also use g1)
+# would still look half ripe, and g1 looks almost white (the random scenes of the bush and the final
+# test also use g1)
 GREEN_MATERIALS = ("g2", "g3")
 MAX_REDRAWS = 50
 

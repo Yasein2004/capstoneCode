@@ -19,7 +19,7 @@ from collections.abc import Sequence
 import torch  # before the first env.reset, so MuJoCo renders on the NVIDIA GPU
 
 from .evaluate import build_parser, evaluate, load_agent
-from .train_env import CAMERAS, TrainEnvConfig, make_train_env
+from .train_env import CAMERAS, TrainEnvConfig, make_train_env, new_random_scene
 
 
 def _checkpoint_env_kwargs(checkpoint) -> dict:
@@ -47,6 +47,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     recorded = _checkpoint_env_kwargs(args.checkpoint)
     cameras = args.cameras or recorded.get("cameras") or list(CAMERAS)
     physics_dt = args.physics_dt if args.physics_dt is not None else recorded.get("physics_dt", 0.001)
+    scene = recorded.get("scene", "original")  # with --randomize-domain: the random scenes built on it
+    if args.randomize_domain and not recorded.get("randomize_domain"):  # trained on the fixed scene
+        scene = new_random_scene(scene)
     config = TrainEnvConfig(
         seed=args.seed,
         episode_limit=args.episode_limit,
@@ -55,12 +58,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         randomize_domain=args.randomize_domain,
         reward_mode="dense",
         physics_dt=physics_dt,
-        scene=recorded.get("scene", "original"),  # with --randomize-domain: the random scenes built on it
+        scene=scene,
     )
     if recorded.get("randomize_domain") and not args.randomize_domain:  # stderr: stdout holds only the JSON records
-        print("warning: this run was trained with --randomize-domain, but it is tested on its stage-1 scene; "
-              "add --randomize-domain to test it on random scenes (and --episode-limit 2000, the run's own limit)",
-              file=sys.stderr)
+        print("warning: this run was trained with --randomize-domain, but it is tested on its stage-1 scene with "
+              "the background campus, which runs with the 5 natural backgrounds never see; add --randomize-domain to "
+              "test it on random scenes (and --episode-limit 2000, the run's own limit)", file=sys.stderr)
     env = make_train_env(config)
     try:
         agent = load_agent(args.agent, env.observation_space, env.action_space, args.seed,

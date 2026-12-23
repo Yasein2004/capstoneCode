@@ -104,7 +104,8 @@ def test_a_trial_ends_with_success_at_the_pick_that_completes_the_scene():
     watched = []
     row, env = _trial((3, 5), ripe=2, watch=lambda step, picked: watched.append((step, picked)))
     assert row == dict(ripe=2, unripe=1, trial=4, seed=77, success=1, success_clean=1, ripe_picked=2,
-                       unripe_grasped=0, steps=5, limit=10, pick_steps="3;5", first_unripe_step="", redraws=0)
+                       unripe_grasped=0, steps=5, limit=10, pick_steps="3;5", first_unripe_step="",
+                       stems_reached="0.00", background="", redraws=0)
     assert env.resets == [77]
     assert watched == [(0, 0), (1, 0), (2, 0), (3, 1), (4, 1), (5, 2)]
 
@@ -156,7 +157,8 @@ def _row(ripe, unripe, trial, steps, picks, unripe_step=""):
     return dict(ripe=ripe, unripe=unripe, trial=trial, seed=trial_seed(0, ripe, unripe, trial), success=int(done),
                 success_clean=int(done and unripe_step == ""), ripe_picked=len(picks),
                 unripe_grasped=int(unripe_step != ""), steps=steps, limit=100 * ripe,
-                pick_steps=";".join(map(str, picks)), first_unripe_step=str(unripe_step), redraws=0)
+                pick_steps=";".join(map(str, picks)), first_unripe_step=str(unripe_step), stems_reached="0.50",
+                background="park.png", redraws=0)
 
 
 def test_summary_has_one_row_per_combination():
@@ -400,8 +402,8 @@ def _play_scene(env, ripe, unripe, seed):
                     ambient=headlight.ambient).items()})
 
     row = run_trial(_MovingAgent(), env, ripe=ripe, unripe=unripe, trial=0, seed=seed, limit=2, watch=watch)
-    assert row["steps"] == 2
-    return SimpleNamespace(**scene)
+    assert row["steps"] == 2 and row["background"] in ("field_2.png", "field_3.png", "field_5.png", "forest.png", "park.png")
+    return SimpleNamespace(**scene, background=row["background"])
 
 
 @pytest.mark.parametrize("ripe, unripe", [(1, 0), (1, 5), (4, 5)])
@@ -441,6 +443,6 @@ def test_a_seed_always_gives_the_same_scene_and_other_seeds_other_positions(env)
     again = _play_scene(env, 4, 5, 200_000)
     for name, value in first.state.items():
         assert np.array_equal(value, again.state[name]), name
-    assert first.arm_speed == again.arm_speed
+    assert first.arm_speed == again.arm_speed and first.background == again.background
     moved = np.linalg.norm(first.stems - other.stems, axis=1)
     assert np.all(moved > 1e-3) and first.arm_speed != other.arm_speed

@@ -90,15 +90,23 @@ def upload_skybox_texture(model: mujoco.MjModel, context: mujoco.MjrContext, *,
 
 
 class SkyboxRandomiser(Randomiser):
-    """Swap the skybox texture with a random file from *skybox_dir*."""
+    """Swap the skybox texture with a random file from *skybox_dir*, or, with *images* (file names),
+    only with one of these."""
 
     affects_spec = False  # in‑place OpenGL upload
     needs_ctx = True  # requires a MjrContext for texture upload
     
-    def __init__(self, skybox_dir: Path):
+    def __init__(self, skybox_dir: Path, images: Optional[list[str]] = None):
         self._skyboxes = find_skybox_images(skybox_dir)
+        if images is not None:
+            files = {path.name: path for path in self._skyboxes}
+            missing = [name for name in images if name not in files]
+            if missing:
+                raise FileNotFoundError(f"no background {missing} in {skybox_dir}")
+            self._skyboxes = [files[name] for name in images]
         if not self._skyboxes:
             print(f"[Skybox] No images found in {skybox_dir}; randomiser disabled.")
+        self.background_name = ""
 
     def apply(self, *, spec, model, data, rng, ctx=None):
         if not self._skyboxes:
@@ -108,6 +116,10 @@ class SkyboxRandomiser(Randomiser):
             return
         path = rng.choice(self._skyboxes)
         upload_skybox_texture(model, ctx, tex_id=tex_id, path=path)
+        self.background_name = path.name
+
+    def episode_stats(self) -> dict:
+        return {"background": self.background_name}
 
 class AssignBerryMaterialsRandomiser(Randomiser):
     r"""

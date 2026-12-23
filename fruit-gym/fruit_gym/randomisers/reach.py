@@ -1,4 +1,4 @@
-"""Every ripe fruit can be reached and one is in view (the random scenes of x02_bush_random.yaml)."""
+"""Every ripe fruit can be reached and one is in view (the random scenes of x02_bush_natural.yaml)."""
 
 from __future__ import annotations
 

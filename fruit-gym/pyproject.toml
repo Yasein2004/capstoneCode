@@ -30,6 +30,11 @@ teleop = [
   "opencv-python",
   "pygame",
 ]
+plots = [
+  "matplotlib",
+  "pandas",
+  "opencv-python",
+]
 test = [
   "pytest",
   "tomli; python_version < '3.11'",

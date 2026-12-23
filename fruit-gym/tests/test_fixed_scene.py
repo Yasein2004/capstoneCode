@@ -55,7 +55,7 @@ def subtree(model, root):
 # ---------------------------------------------------------------------------
 
 def test_scene_kwargs():
-    assert set(SCENES) == {"original", "x02_bush"} and SCENES["original"] is None
+    assert set(SCENES) == {"original", "x02_bush", "x02_bush_natural"} and SCENES["original"] is None
     assert TrainEnvConfig().scene == "original"
     base = TrainEnvConfig(reward_mode="potential_v3").env_kwargs()
     assert "fixed_scene" not in base
@@ -198,6 +198,7 @@ def trainer(monkeypatch):
 def test_trainer_defaults_for_new_runs(trainer):
     cfg = trainer.Config()
     assert cfg.scene == "x02_bush" and cfg.episode_limit == 2000
+    assert cfg.reward_mode == TrainEnvConfig().reward_mode == "potential_v3pro"
     cfg.finalize()
     cfg.validate()
     assert cfg.replay_buffer_size // cfg.episode_limit >= 100  # replay holds 100 episodes
