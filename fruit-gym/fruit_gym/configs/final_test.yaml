@@ -1,0 +1,106 @@
+# Scenes of the final test (student_rl/final_test.py): the test of the Fruit Gym paper
+# (Williams & Polydoros, CASE 2025, Sec. VI and Fig. 7) in this project's environment.
+#
+# The number of ripe and unripe fruit is set by the test, one combination at a time. Every
+# scene is new: the fruit positions, the arm start and the look are drawn again.
+#
+# This file is separate from multi_strawb.yaml on purpose: later changes to the training
+# scenes must not change the test. Do not edit it once results exist; results of different
+# versions cannot be compared (each result folder records its hash).
+
+final_test:
+  # The paper prints no ranges; these are the ones of its public code (fruit-gym 05ccb9f,
+  # configs/strawb_hanging.yaml and pick_strawb.py).
+  # First ripe fruit: where its plant is mounted (m) = mount + uniform noise. The paper mounts
+  # at x 0.42 and its gripper can go to x 0.55; here it can go to x 0.50, so the mount is 5 cm
+  # closer and the fruit keep the same distance to the limit. The plants hang straight down
+  # from their mounts, as in the paper (in the training scenes of multi_strawb.yaml they lean).
+  mount: [0.37, 0.0, 0.95]
+  target_low: [-0.02, -0.10, -0.10]
+  target_high: [0.08, 0.10, 0.08]
+  # Every other fruit, ripe or unripe: first ripe fruit + uniform noise (the paper's range
+  # for its green fruit).
+  others_low: [-0.06, -0.03, -0.05]
+  others_high: [0.03, 0.03, 0.05]
+  # Each plant is turned by a uniform angle about the vertical (rad), as in the paper.
+  yaw: [-3.141592653589793, 3.141592653589793]
+
+domain_randomization:
+  # ---- the scene and the arm: as in the paper's code ----
+  objects_count:
+    enabled: true
+    fruit_xmls: ["strawb_stiff.xml"]  # one berry per plant; stiffer than the paper's, as in the training scenes
+    leaf_xmls: ["leaves.xml"]
+    min_fruits: 1  # min = max = ripe + unripe, set by the test
+    max_fruits: 1
+    max_ripe: 0    # adds plants when there are fewer than this; the test needs exact numbers
+    min_leaves: 0  # no leaves
+    max_leaves: 0
+
+  object_positions:
+    enabled: false  # placed by the test, see final_test above
+
+  hard_mode:
+    enabled: false
+
+  action_scale:  # arm speed +-20%, as in the paper, around this project's 0.0045 m per step (there 0.010)
+    enabled: true
+    pos_mult: 0.2
+    rot_mult: 0.2
+
+  robot_pose:  # arm start: the paper's noise around this project's start, 5 cm lower (z 0.75); no tilt
+    enabled: true
+    position_range_low: [-0.04, -0.05, 0.00]
+    position_range_high: [0.04, 0.05, 0.10]
+    rotation_enabled: false
+
+  # ---- light, sky, table, cameras, berries: the ranges of multi_strawb.yaml ----
+  lighting:
+    enabled: true
+    position_range_low: [-0.8, -0.5, -0.05]
+    position_range_high: [1.2, 0.5, 0.2]
+    diffuse_range:
+      low: [0.05, 0.05, 0.05]
+      high: [0.3, 0.3, 0.3]
+    ambient_range:
+      low: [0.0, 0.0, 0.0]
+      high: [0.2, 0.2, 0.2]
+    specular_range:
+      low: [0.0, 0.0, 0.0]
+      high: [0.5, 0.5, 0.5]
+
+  camera_pose:
+    enabled: true
+    position_range_low: [-0.005, -0.005, -0.005]
+    position_range_high: [0.005, 0.005, 0.005]
+    rotation_enabled: true
+    angle_range: [-0.01, 0.01]
+    yaw_only: false
+
+  table:
+    enabled: true
+    position_range_low: [-0.05, -0.02, -0.05]
+    position_range_high: [0.08, 0.02, 0.05]
+    p_absent: 0.5
+
+  skybox:
+    enabled: true
+
+  strawberry_texture:  # the test then sets the colours itself: ripe r1-r3, unripe only the green g1-g3
+    enabled: true
+
+  vine_color:
+    enabled: true
+
+  strawberry_mesh:
+    enabled: true
+    mesh_pool: ["sb_1", "sb_2", "sb_3", "sb_4", "sb_5"]
+
+  calyx_mesh:
+    enabled: true
+    mesh_pool: ["calyx_1", "calyx_2", "calyx_3", "calyx_4", "calyx_5"]
+
+  object_scale:  # berries of about 1 to 3 cm; the paper's have one size (2.8 x 3.5 cm)
+    enabled: true
+    fruit_scale_range: [0.5, 1.4]
+    leaf_scale_range: [0.2, 0.45]

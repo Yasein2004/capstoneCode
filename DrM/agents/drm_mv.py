@@ -363,6 +363,15 @@ class DrMMultiViewAgent:
         self.awaken_step = None
         self.perturb_stop_step = None  # set by the trainer; no perturbation at steps >= it
         self._num_updates = 0
+        # logging-only diagnostics (dormancy_diag.py), set by the trainer at run time: not
+        # constructor arguments, not checkpointed, all off by default. A hook that raises is
+        # switched off (_call_diag); training goes on unchanged.
+        self.diag_fn = None  # diag_fn(obs_img, obs_fd, action, obs_sensor), every diag_every updates
+        self.diag_every = 0
+        self.last_train_diag = None  # what the latest diag_fn call returned
+        self.perturb_hook = None  # perturb_hook("pre" | "post", step), around each perturbation
+        self.last_perturb = None  # {"step", "factor", "beta"} of the latest perturbation
+        self.diag_error = None  # message of the latest diagnostics failure (a string)
 
         # models (image encoder: one view per camera)
         self.encoder = MultiViewEncoder(obs_shape, n_cams,
@@ -455,6 +464,19 @@ class DrMMultiViewAgent:
         else:
             t = torch.as_tensor(np.ascontiguousarray(x), device=self.device)
         return t if dtype is None else t.to(dtype)
+
+    def _call_diag(self, name, *args):
+        fn = getattr(self, name)
+        try:
+            with torch.no_grad():
+                return fn(*args)
+        except Exception as exc:  # logging only: never stops or changes training
+            setattr(self, name, None)  # first: rendering the message below runs the exception's own code
+            try:  # a string: a stored exception keeps tensors alive
+                self.diag_error = f"{name}: {type(exc).__name__}: {exc}"
+            except Exception:  # a message that cannot be rendered
+                self.diag_error = f"{name}: {type(exc).__name__}"
+            return None
 
     # ------------------------------------------------------------------ acting
     def act(self, obs, step, eval_mode, obs_sensor):
@@ -557,6 +579,9 @@ class DrMMultiViewAgent:
 
     def perturb(self, step):
         factor = self.perturb_factor(step)
+        # beta: the actor ratio the factor was computed from (the previous update's)
+        self.last_perturb = {"step": int(step), "factor": float(factor),
+                             "beta": float(self.dormant_ratio)}
         utils.perturb(self.actor, self.actor_opt, factor)
         utils.perturb(self.critic, self.critic_opt, factor)
         utils.perturb(self.critic_target, self.critic_opt, factor)
@@ -574,7 +599,11 @@ class DrMMultiViewAgent:
         interval = self.dormant_perturb_interval
         if (step > 0 and interval and step % interval == 0
                 and (self.perturb_stop_step is None or step < self.perturb_stop_step)):
+            if self.perturb_hook is not None:
+                self._call_diag("perturb_hook", "pre", step)
             self.perturb(step)
+            if self.perturb_hook is not None:
+                self._call_diag("perturb_hook", "post", step)
 
         batch = next(replay_iter)
         batch = [np.ascontiguousarray(x) if isinstance(x, np.ndarray) else x
@@ -609,6 +638,8 @@ class DrMMultiViewAgent:
                 self.critic, obs_fd, action, obs_sensor, percentage=thr)
             self.dormant_ratio_predictor = utils.cal_dormant_ratio(
                 self.value_predictor, obs_fd, obs_sensor, percentage=thr)
+        if self.diag_fn is not None and self.diag_every and self._num_updates % self.diag_every == 0:
+            self.last_train_diag = self._call_diag("diag_fn", obs_img, obs_fd, action, obs_sensor)
         self._num_updates += 1
 
         tensors = {'batch_reward': reward.mean()}

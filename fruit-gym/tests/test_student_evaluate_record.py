@@ -111,6 +111,29 @@ def test_evaluate_record_writes_the_result_files_and_the_video(tmp_path):
     video.release()
 
 
+def test_the_reward_is_the_runs_own_unless_another_is_requested():
+    pytest.importorskip("torch")
+    from student_rl.evaluate_record import _reward_settings
+
+    meta = {"env_config": {"reward_mode": "potential_v3pro", "reward_scales": {"r_grasp": 60.0}}}
+    assert _reward_settings(None, meta) == ("potential_v3pro", {"r_grasp": 60.0})
+    assert _reward_settings("potential_v3pro", meta) == ("potential_v3pro", {"r_grasp": 60.0})
+    assert _reward_settings("dense", meta) == ("dense", {})  # the run's overrides belong to its own reward
+    assert _reward_settings(None, {}) == ("dense", {})  # no trainer checkpoint
+
+
+def test_the_caption_names_a_reward_that_is_not_the_runs_own(tmp_path):
+    pytest.importorskip("torch")
+    from student_rl.evaluate_record import EpisodeFiles
+
+    settings = dict(video_episodes=0, video_size=(4, 3), codec="mp4v", antialias=1, shadow_size=1)
+    info = {"ripe_fruits_picked": 1}
+    own = EpisodeFiles(None, tmp_path, **settings)._caption(7, info)
+    other = EpisodeFiles(None, tmp_path, **settings, reward_label="reward (dense)")._caption(7, info)
+    assert own == "episode 0 (seed 0) | t 7 | reward 0.0 | ripe 1/0 | unripe 0/0"
+    assert other == own.replace("reward", "reward (dense)")
+
+
 def test_evaluate_record_refuses_a_missing_checkpoint(tmp_path):
     pytest.importorskip("torch")
     from student_rl.evaluate_record import main

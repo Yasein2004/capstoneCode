@@ -8,6 +8,7 @@ MUJOCO_LOG.TXT
 student_rl/runs/
 student_rl/checkpoints/
 student_rl/videos/
+student_rl/probes/*.npz
 docs/student_rl_guide/node_modules/
 tmp/pdfs/
 # training artifacts written outside student_rl/runs/ (old scripts, crashes)
