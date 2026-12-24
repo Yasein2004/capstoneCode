@@ -15,8 +15,8 @@ from matplotlib.patches import Rectangle
 
 from .context import TAU_NOTE, harder_text, runs_only, scenes_and_seeds, side_text
 from .runs import JUMP_PARTS, OTHER_TAUS, OWN, PARTS, REF_TAU, SAME, NotDrawable, Run, singles
-from .style import (DASH, GRID, GRID_W, GRID_X, HEAT_COLORS, HEAT_EDGES, INK, INK2, SIDE, TAU_COLOR, Curve, Page,
-                    blocks_text, draw_series, keys, nice_ticks, note_lines, page_for, spread, step_axis, step_ticks,
+from .style import (DASH, GRID, GRID_W, GRID_X, HEAT_COLORS, HEAT_EDGES, INK, INK2, TAU_COLOR, Curve, Page, blocks_text,
+                    draw_series, keys, mark_size, nice_ticks, note_lines, page_for, side, spread, step_axis, step_ticks,
                     steps_text, y_axis)
 
 INPUTS = {OWN: "each run's own training data", SAME: "the same 512 inputs for all runs"}
@@ -364,8 +364,8 @@ def course_after(ctx, ax, c: Curve, rank: int, key: str, last: list) -> np.ndarr
 def right_after(ctx, ax, c: Curve, rank: int, key: str, last: list) -> np.ndarray:
     """Bottom row of Plot 8: the change right after every perturbation, one marker each."""
     now = c.run.jumps[key][0.0].dropna()
-    ax.plot(now.index + 1.8 * SIDE.get(c.key, 0) * c.run.steps, now, ls="", marker=c.marker, ms=3.8, color=c.color,
-            mec="white", mew=0.4, zorder=5 - 0.5 * rank, clip_on=False)
+    ax.plot(now.index + side(c, 1.8), now, ls="", marker=c.marker, ms=mark_size(c, rank, 3.8), color=c.color, mec="white",
+            mew=0.4, zorder=5 - 0.5 * rank, clip_on=False)
     ctx.log("plot08", f"right_after_{key}", c.key, {"step": now.index.to_numpy(), "change_points": now.to_numpy(),
                                                     "median": now.median(), "median_last": now.reindex(last).median()})
     return now.to_numpy()

@@ -9,7 +9,7 @@ Run from the repo root with the system Python 3.11 (.venv311 has another MuJoCo 
 
     python fruit-gym/student_rl/train_fruitgym.py --smoke              # ~5 min end-to-end check
     python fruit-gym/student_rl/train_fruitgym.py                      # stage 1: fixed scene
-    python fruit-gym/student_rl/train_fruitgym.py --randomize-domain --reward-mode potential_v3pro --frames 2000000
+    python fruit-gym/student_rl/train_fruitgym.py --randomize-domain --reward-mode potential_v3pro --frames 5000000
                                                                        # stage 2: random scenes, new agent
     python fruit-gym/student_rl/train_fruitgym.py --resume <run_dir>   # go on after a stop, same settings
     python fruit-gym/student_rl/train_fruitgym.py --cameras wrist1     # one camera + arm state
@@ -61,7 +61,7 @@ from student_rl import checkpointing, diagnostics_log, easy_start, scene_log
 from student_rl.probe import RANDOM_PROBES
 from student_rl.drm_adapter import FruitGymWrapper
 from student_rl.env_factory import STATE_KEYS, STATE_SIZE
-from student_rl.returns import EPISODE_REWARD_DEFINITION, task_reward
+from student_rl.returns import EPISODE_REWARD_DEFINITION, picked_percent, task_reward
 from student_rl.train_env import (CAMERAS, POTENTIAL_MODES, RANDOM_SCENES, REWARD_MODES, SCENES, TrainEnvConfig,
                                   environment_fingerprint, make_train_env, new_random_scene, random_scenes_file,
                                   random_scenes_sha256)
@@ -122,13 +122,16 @@ class Config:
 
     # stage 2, only with randomize_domain (STAGE_2_FIELDS; set by enter_stage_2, fixed for the run):
     # the easy start (student_rl/easy_start.py), counted in training episodes from easy_start_episode
-    # (0 = a new run, -1 = off: fully random scenes from the start). The run started on 2026-12-23 at
-    # 06:33 grew twice as fast (places_episodes 200, more_looks 1); its checkpoint keeps these values
+    # (0 = a new run, -1 = off: fully random scenes from the start). set_easy_start() replaces
+    # places_episodes, first_looks and more_looks once, when the random scenes begin (the values here, 75%
+    # of 2,000,000 steps, are only placeholders); 0, 20, 0 is a run without an easy start
+    # (--full-random-percent 0). The run started on 2026-12-23 at 06:33 has places_episodes 200 and
+    # more_looks 1 in its checkpoint and keeps them
     easy_start_episode: int = -1
     first_places: float = 0.2                # share of the random places at the first episode ...
-    places_episodes: int = 400               # ... and episodes until it is 1 (step 800,000)
+    places_episodes: int = 400               # ... and episodes until it is 1
     first_looks: int = 1                     # episodes with a random look among the first 20 ...
-    more_looks: float = 0.5                  # ... and more in every further 20, rounded down (all: step 1,520,000)
+    more_looks: float = 0.5                  # ... and more in every further 20, rounded down
     eval_offset_frames: int = 0              # evaluate this many steps before each multiple of eval_every_frames
     reward_scale: float = 1.0                # constant factor on the reward stored in replay
 
@@ -211,6 +214,13 @@ class Config:
         self.easy_start_episode = int(episode)
         if schedule:
             self.eval_every_frames, self.eval_offset_frames = 100_000, 10_000
+
+    def set_easy_start(self, percent: float, begin: int = 0) -> None:
+        """The easy start ends at `percent` of the steps from step `begin` to the end of the run
+        (--full-random-percent). Only for the start that begins the random scenes: the values are saved with
+        the run, so a resumed or an extended run keeps its growth."""
+        episodes = (self.num_train_frames - begin) / self.episode_limit
+        self.places_episodes, self.first_looks, self.more_looks = easy_start.growth(percent, episodes, self.first_looks)
 
     def apply_smoke(self) -> None:
         """Tiny settings that exercise every code path (seed phase, updates, perturbation,
@@ -564,9 +574,14 @@ class Workspace:
             self._video_warning(exc)
             return None
 
+    def _ripe_present(self) -> int:
+        """Ripe fruit of the current scene at its start (red_blocks loses the picked ones); 0 if not known."""
+        return len(getattr(self.env.env.unwrapped, "ripe_ids", None) or ())
+
     def _eval_caption(self, length: int, ret: float, info: dict) -> str:
         return (f"eval at train step {self.global_step:,} | t {length} | reward {ret:.1f} | "
-                f"ripe {int(info.get('ripe_fruits_picked', 0))} | unripe {int(info.get('unripe_fruits_picked', 0))}")
+                f"ripe {int(info.get('ripe_fruits_picked', 0))}/{self._ripe_present()} | "
+                f"unripe {int(info.get('unripe_fruits_picked', 0))}")
 
     def _capture(self, video, length: int, ret: float, info: dict):
         try:
@@ -604,18 +619,19 @@ class Workspace:
 
     def _train_caption(self, ep: dict, info: dict) -> str:
         return (f"train step {self.global_step:,} | episode {self.global_episode + 1} | t {ep['steps']} | "
-                f"reward {ep['ret']:.1f} | ripe {int(info.get('ripe_fruits_picked', 0))} | "
+                f"reward {ep['ret']:.1f} | ripe {int(info.get('ripe_fruits_picked', 0))}/{self._ripe_present()} | "
                 f"unripe {int(info.get('unripe_fruits_picked', 0))}")
 
     # ---------------------------------------------------------------- evaluation
     def evaluate(self, final: bool = False) -> None:
         cfg = self.cfg
         video_path = self._eval_video_path(final)
-        rows = []
+        rows, present = [], 0  # present: ripe fruit of all scenes at their start
         picks, pick_rows = (diagnostics_log.Picks() if self.diag is not None else None), []  # picks.csv
         scene_rows, eval_rows = [], []  # scenes.csv, eval_episodes.csv
         for i in range(cfg.num_eval_episodes):
             time_step = self.env.reset(seed=cfg.eval_seed + i)
+            present += self._ripe_present()
             scene = scene_log.scene_facts(self.env.env, cfg.eval_seed + i) if self.scene_log is not None else {}
             if picks is not None:
                 self._diag_guard("picks", picks.start, time_step.info)
@@ -653,6 +669,7 @@ class Workspace:
         with self.logger.log_and_dump_ctx(self.global_step, ty="eval") as log:
             log("success_rate", success)
             log("ripe_fruits_picked", ripe)
+            log("ripe_fruits_picked_percent", picked_percent(sum(row[1] for row in rows), present))
             log("unripe_fruits_picked", unripe)
             log("episode_reward", ret)          # sum of task_reward (student_rl/returns.py)
             log("raw_episode_reward", raw_ret)  # sum of the environment reward as returned
@@ -707,6 +724,7 @@ class Workspace:
             log("episode_length", ep["steps"])
             log("success", float(info.get("success", False)))
             log("ripe_fruits_picked", float(info.get("ripe_fruits_picked", 0)))
+            log("ripe_fruits_picked_percent", picked_percent(info.get("ripe_fruits_picked", 0), self._ripe_present()))
             log("unripe_fruits_picked", float(info.get("unripe_fruits_picked", 0)))
             log("episode", self.global_episode)
             log("step", self.global_step)
@@ -1082,6 +1100,16 @@ def _quarantine_unreadable(buffer_dir: Path, full_check_newest: int = 10) -> Non
         print(f"quarantined unreadable replay file {fn.name}")
 
 
+def _percent(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not 0 <= value <= 100:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a percentage from 0 to 100, for example 80")
+    return value
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="Train DrM on Fruit Gym (one or two wrist cameras + arm state).")
     ap.add_argument("--smoke", action="store_true", help="tiny end-to-end run (a few minutes)")
@@ -1092,6 +1120,11 @@ def parse_args(argv=None):
     ap.add_argument("--randomize-domain", action="store_true",
                     help="stage 2: another random scene in every episode, with the easy start "
                          "(student_rl/easy_start.py); best with a new run")
+    ap.add_argument("--full-random-percent", type=_percent, default=None, metavar="PERCENT",
+                    help="with --randomize-domain: from this percentage of the run's steps on, every training scene is "
+                         "fully random (0 to 100, default 80; 0 = from the first episode). The places of the plants "
+                         "have their full range a little after half of that time. Turned into steps once, when the "
+                         "random scenes begin; fixed for the run, also when --resume extends it")
     ap.add_argument("--reward-mode", choices=REWARD_MODES,
                     help="reward of a new run (default potential_v3pro, the newest); fixed for the run")
     ap.add_argument("--scene", choices=("original", "x02_bush"),
@@ -1377,6 +1410,7 @@ def _probe_for_resume(cfg: Config, run_dir: Path):
 def main(argv=None) -> None:
     args = parse_args(argv)
     resume_step = None
+    random_begin = None  # the step at which this start begins random scenes; None: it does not
     if args.resume:
         run_dir = args.resume.resolve()
         ckpt_path = run_dir / "checkpoint.pt"
@@ -1407,6 +1441,7 @@ def main(argv=None) -> None:
                              "file to resume the run (the run folder has a copy of it), or start a new one")
         if args.randomize_domain and not cfg.randomize_domain:  # stage 2 switch
             cfg.enter_stage_2(episode)
+            random_begin = resume_step
     else:
         if args.probe is not None and args.no_dormancy_diagnostics is not None:
             raise SystemExit("--probe cannot be combined with --no-dormancy-diagnostics")
@@ -1423,6 +1458,7 @@ def main(argv=None) -> None:
             cfg.scene = args.scene
         if args.randomize_domain:
             cfg.enter_stage_2(0, schedule=not args.smoke)
+            random_begin = 0
             cfg.probe_path = RANDOM_PROBES.get(cfg.scene, cfg.probe_path)  # inputs that show the run's kind of scenes
         if args.physics_dt:
             cfg.physics_dt = args.physics_dt
@@ -1436,8 +1472,17 @@ def main(argv=None) -> None:
             cfg.target_dormant_ratio = args.target_dormant_ratio
         if args.no_dormancy_diagnostics is not None:
             cfg.dormancy_diagnostics = not args.no_dormancy_diagnostics
+    if args.full_random_percent is not None:
+        if random_begin is None:
+            raise SystemExit("--full-random-percent " + ("cannot change on --resume" if cfg.randomize_domain
+                                                         else "needs --randomize-domain"))
+        if cfg.easy_start_episode < 0:
+            raise SystemExit("--full-random-percent does not fit --scene original: its random scenes have no easy start")
     if args.frames:
         cfg.num_train_frames = args.frames
+    if random_begin is not None and cfg.easy_start_episode >= 0:  # after --frames, and never for a run that has a growth
+        cfg.set_easy_start(easy_start.FULL_RANDOM_PERCENT if args.full_random_percent is None
+                           else args.full_random_percent, random_begin)
     if args.update_every_steps:
         cfg.update_every_steps = args.update_every_steps
     if args.no_bf16:
@@ -1482,14 +1527,18 @@ def main(argv=None) -> None:
 
     print(f"run directory: {run_dir}")
     print(f"utils module: {utils.__file__}")
+    if random_begin is None:
+        random_begin = scene_log.random_begin(run_dir)
+    ends = easy_start.complete_from(cfg.to_dict(), random_begin)
     print(f"scenes: {cfg.scene}" + (f", random ({random_scenes_file(cfg.scene).name}), easy start "
-                                    f"{'on' if cfg.easy_start_episode >= 0 else 'off'}" if cfg.randomize_domain
+                                    f"{'on' if ends else 'off'}" if cfg.randomize_domain
                                     else ", fixed") + f" | environment: {Path(fruit_gym.__file__).parent}")
-    if cfg.randomize_domain and cfg.easy_start_episode >= 0:
-        first = easy_start.fully_random_from(cfg.first_places, cfg.places_episodes, cfg.first_looks, cfg.more_looks)
-        full = math.inf if first is None else (cfg.easy_start_episode + first) * cfg.episode_limit
-        print(f"the training scenes are fully random from about step {full:,}"
-              + ("" if full < cfg.num_train_frames else "; this run ends before that (--frames)"))
+    if ends:
+        print(f"easy start: the places of the plants have their full range from about step {ends[0]:,}; background, "
+              f"light, table and plant colours are random in every episode from about step {ends[1]:,}"
+              + ("" if max(ends) < cfg.num_train_frames else "; the scenes get harder until the end of this run"))
+    elif cfg.randomize_domain:
+        print("every training scene is fully random")
     print(f"cameras {list(cfg.cameras)} | randomize_domain {cfg.randomize_domain} | reward {cfg.reward_mode} | "
           f"steps {cfg.num_train_frames:,} | replay {cfg.replay_buffer_size:,} transitions "
           f"({cfg.replay_buffer_size * cfg.frame_bytes / 1e9:.2f} GB)")

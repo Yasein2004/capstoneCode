@@ -48,7 +48,7 @@ from .dormancy import plot03, plot04, plot06, plot08, plot10, plot11
 from .learning import plot01, plot02, plot09, plot18, plot20
 from .one_run import one_run_page, progress
 from .roles import Found, find_run, run_folders
-from .runs import REF_TAU, NotDrawable, Run, Seeds, singles, stop
+from .runs import REF_TAU, NotDrawable, Run, Seeds, full_test, in_command, quoted, singles, stop
 from .signals import plot07, plot14, plot15, plot16, plot19
 from .strips import plot17
 from .style import SIM_TEXT
@@ -227,18 +227,31 @@ def background(found: Found, out: Path) -> Folder:
     return folder
 
 
+def final_command(run: Run) -> str:
+    """The command that a finished run still needs for the full final test of its last checkpoint; "" if it has one. A
+    finished test with only some of the 24 combinations (--ripe 1) does not count."""
+    command = "python fruit-gym/student_rl/final_test.py"
+    tests = [t for t in run.final_tests if full_test(t["settings"]) and t["settings"]["checkpoint_step"] >= run.end]
+    if any(t["played"] >= t["planned"] for t in tests):
+        return ""
+    if not tests:
+        return f"{command} --run {in_command(run.path)} --no-show"
+    furthest = max(tests, key=lambda t: (t["played"], t["folder"]))
+    return f"{command} --resume {in_command(run.path / 'evaluations' / furthest['folder'])} --no-show"
+
+
 def tests_to_do(found: Found) -> dict[str, list[str]]:
     """The commands of the tests that finished runs still need, from the folder f_2."""
     finished = [r for r in found.all() if r.done and not r.simulated]
-    final = []
-    for run in finished:
-        folder, command = f"fruit-gym/student_rl/runs/{run.name}", "python fruit-gym/student_rl/final_test.py"
-        if run.final is None or run.final["settings"]["checkpoint_step"] < run.end:
-            final.append(f"{command} --run {folder} --no-show")
-        elif run.final["state"]:
-            final.append(f"{command} --resume {folder}/evaluations/{run.final['folder']} --no-show")
     return {"Test in training scenes (needed for the decision of Table 1)": [r.test_command for r in finished if no_score(r)],
-            "Final test (8 to 13 hours each; a stopped one goes on with --resume)": final}
+            "Final test (8 to 13 hours each; a stopped one goes on with --resume)":
+                [command for r in finished if (command := final_command(r))]}
+
+
+def one_line(todo: dict[str, list[str]], typed: str = "") -> str:
+    """All missing tests one after the other, and then this program again with the options that were typed; "" without any."""
+    commands = [command for group in todo.values() for command in group]
+    return "; ".join([*commands, f"python fruit-gym/student_rl/plotting/make_plots.py {typed}".rstrip()]) if commands else ""
 
 
 def everything(args, out: Path) -> list[Folder]:
@@ -255,9 +268,13 @@ def everything(args, out: Path) -> list[Folder]:
               "be drawn. A younger run has one page: --run RUN")
     if not all(r.simulated for r in found.runs):
         folders.append(background(found, out))
-    for name, commands in tests_to_do(found).items():
+    todo = tests_to_do(found)
+    for name, commands in todo.items():
         if commands:
             print(f"\nStill to do, from the folder f_2. {name}:\n  " + "\n  ".join(commands))
+    if line := one_line(todo, args.typed):
+        print("\nOr copy this one line into PowerShell: it runs them one after the other and then draws the plots again. Not "
+              f"while a training or a test runs: they need the graphics card.\n  {line}")
     return folders
 
 
@@ -319,7 +336,9 @@ def parse_args(argv):
     ap.add_argument("--allow", metavar="KEY", nargs="+", help="settings that may differ between the compared runs")
     ap.add_argument("--min-units", type=float, default=5.0,
                     help="Plot 6 and Table 2: a factor needs at least this many dormant units on average at 0.025 (default 5)")
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    args.typed = " ".join(map(quoted, sys.argv[1:] if argv is None else argv))
+    return args
 
 
 def main(argv=None) -> int:

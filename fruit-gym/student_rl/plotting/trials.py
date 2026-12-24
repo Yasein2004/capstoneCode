@@ -13,9 +13,8 @@ from matplotlib.transforms import offset_copy
 
 from .context import runs_only, scenes_and_seeds
 from .roles import LABELS, differences
-from .runs import NotDrawable, Run, Seeds, singles
-from .style import (DASH, GREY, GRID, INK, INK2, LEARN_W, LEARN_X, LINE, STYLE, Curve, Page, note_lines, steps_text,
-                    y_axis)
+from .runs import NotDrawable, Run, Seeds, full_test, singles
+from .style import GREY, GRID, INK, LEARN_W, LEARN_X, LINE, STYLE, Curve, Page, note_lines, steps_text, y_axis
 
 DRAWS = 10_000                               # random sets of trials for one interval
 FEW = 3                                      # with fewer trials with a ripe pick there is no interval of the picks
@@ -52,9 +51,23 @@ def resampled(values, weights) -> tuple[float, float, float]:
     return float(values.sum() / weights.sum()), float(low), float(high)
 
 
+def no_interval(picked, present) -> bool:
+    """Fewer than 3 trials with a ripe pick, or fewer than 3 with a ripe fruit left: the interval would be much too narrow."""
+    picked, present = np.asarray(picked), np.asarray(present)
+    return min(np.count_nonzero(picked), np.count_nonzero(picked < present)) < FEW
+
+
 def fruit_share(picked, present) -> tuple[float, float, float]:
-    """Ripe fruits picked / ripe fruits in the scenes (%) over all trials, and the 95% interval (nan: too few picks)."""
-    return tuple(100.0 * v for v in resampled(picked, present))
+    """Ripe fruits picked / ripe fruits in the scenes (%) over all trials, and the 95% interval (nan: see no_interval)."""
+    value, *ends = (100.0 * v for v in resampled(picked, present))
+    return (value, math.nan, math.nan) if no_interval(picked, present) else (value, *ends)
+
+
+def picked_share(rows: pd.DataFrame) -> tuple[float, float, float] | list[float]:
+    """The same for trials of the final test. With 1 ripe fruit in every trial it is the success rate, with its interval."""
+    if (rows.ripe == 1).all():
+        return share(int(rows.ripe_picked.sum()), len(rows))
+    return fruit_share(rows.ripe_picked, rows.ripe)
 
 
 def per_trial(values) -> tuple[float, float, float]:
@@ -241,9 +254,9 @@ def bar_note(curves: list[Curve], own_noise: bool) -> str:
     text += equal_text(curves)
     one = {c.label: singles(c.run)[0].test for c in curves if len(singles(c.run)) == 1}
     few = [f"{name}, {sum(t['picked'])} of {sum(t['present'])} ripe fruits" for name, t in one.items()
-           if random and np.count_nonzero(t["picked"]) < FEW]
+           if random and no_interval(t["picked"], t["present"])]
     if few:
-        text.append(f"No interval with fewer than {FEW} trials with a ripe pick: {'; '.join(few)}.")
+        text.append(f"No interval with fewer than {FEW} trials with a ripe pick, or with a ripe fruit left: {'; '.join(few)}.")
     return note_lines(*text)
 
 
@@ -281,14 +294,20 @@ def final_settings(run: Run) -> dict:
     return {**s, "MuJoCo version": s.get("environment", {}).get("versions", {}).get("mujoco", "not recorded")}
 
 
+def right_titles(ripe: list[int], unripe: list[int]) -> list[str]:
+    """The titles of the right column of Plot 13. With 1 ripe fruit alone there is none: every number of the column would
+    repeat the success rate."""
+    if ripe == [1]:
+        return []
+    return ["Ripe fruits picked (%)"] + ["Trials with an unripe pick (%)"] * (len(ripe) > 2 and unripe[-1] > 0)
+
+
 def final_axes(page: Page, top: float, ripe: list[int], unripe: list[int]) -> tuple[list, list]:
-    """The panels of Plot 13: one per number of ripe fruits, and the right column (not with one number: its mean is the
-    success rate)."""
-    rows, width = (len(ripe) + 1) // 2, LEARN_W if len(ripe) > 1 else 4.04
-    place = lambda row, col, title: page.axes(LEARN_X[col], top + 1.80 * row, width, 1.3, title)  # noqa: E731
-    left = [place(i // 2, i % 2, f"{r} ripe fruit{'s' * (r > 1)}") for i, r in enumerate(ripe)]
-    names = ["Ripe picks per trial (mean)"] + ["Trials with an unripe pick (%)"] * (rows > 1 and unripe[-1] > 0)
-    right = [place(i, 2, t) for i, t in enumerate(names) if len(ripe) > 1]
+    """The panels of Plot 13: one per number of ripe fruits, and the right column."""
+    place = lambda row, col, title, width: page.axes(LEARN_X[col], top + 1.80 * row, width, 1.3, title)  # noqa: E731
+    left = [place(i // 2, i % 2, f"{r} ripe fruit{'s' * (r > 1)}", LEARN_W if len(ripe) > 1 else 4.04)
+            for i, r in enumerate(ripe)]
+    right = [place(i, 2, t, LEARN_W) for i, t in enumerate(right_titles(ripe, unripe))]
     for i, ax in enumerate(left):
         y_axis(ax, range(0, 101, 25), labels=i % 2 == 0, top=103)
         ax.set_ylabel("" if i % 2 else "success rate (%)", labelpad=3)
@@ -296,12 +315,10 @@ def final_axes(page: Page, top: float, ripe: list[int], unripe: list[int]) -> tu
         ax.set_xticks(unripe)
         ax.set_xlim(unripe[0] - 0.55, unripe[-1] + 0.55)
     for i, ax in enumerate(right):
-        y_axis(ax, range(0, 101, 25) if i else range(ripe[-1] + 1), top=103 if i else 1.03 * ripe[-1])
+        y_axis(ax, range(0, 101, 25), top=103)
         ax.set_xlabel("ripe fruits in the scene" if i == len(right) - 1 else "", labelpad=2)
         ax.set_xticks(ripe)
         ax.set_xlim(ripe[0] - 0.55, ripe[-1] + 0.55)
-        if i == 0:
-            ax.hlines(ripe, [r - 0.42 for r in ripe], [r + 0.42 for r in ripe], color=INK2, lw=1, ls=(0, DASH), zorder=1.5)
     for ax in left + right:
         ax.grid(axis="y", color=GRID, lw=0.75)
     return left, right
@@ -334,7 +351,7 @@ def final_panels(left: list, right: list, ripe: list[int], unripe: list[int], tr
 
     panels = [(ax, f"success_rate_percent_{r}_ripe", "unripe", lambda t, r=r: t[t.ripe == r],
                lambda g: share(int(g.success.sum()), len(g))) for ax, r in zip(left, ripe)]
-    more = [("ripe_picks_per_trial", "ripe", whole, lambda g: per_trial(g.ripe_picked)),
+    more = [("ripe_fruits_picked_percent", "ripe", whole, picked_share),
             ("trials_with_an_unripe_pick_percent", "ripe", lambda t: whole(t).query("unripe > 0"),
              lambda g: share(int((g.unripe_grasped > 0).sum()), len(g)))]
     return panels + [(ax, *m) for ax, m in zip(right, more)]
@@ -342,13 +359,14 @@ def final_panels(left: list, right: list, ripe: list[int], unripe: list[int], tr
 
 def final_figure(ctx, curves: list[Curve], plot: str, name: str, any_runs: bool = False) -> None:
     """Success rate against the number of unripe fruits, one panel per number of ripe fruits (Fig. 7 of the Fruit Gym
-    paper). Right column, all numbers of unripe fruits together: ripe picks per trial, and trials with an unripe pick (of the
-    trials that have unripe fruits). any_runs: runs with different training, one line per run in the legend."""
+    paper). Right column, all numbers of unripe fruits together: ripe fruits picked (of all ripe fruits), and trials with an
+    unripe pick (of the trials with unripe fruits). any_runs: runs with different training, one line per run in the legend."""
     runs = [r for c in curves for r in singles(c.run)]
     same_test(runs, final_settings, SAME_FINAL if any_runs else (*SAME_FINAL, "checkpoint_step"))
     tables = {id(r): finished_cells(r.final) for r in runs}
     ripe, unripe = (sorted({int(v) for t in tables.values() for v in t[k]}) for k in ("ripe", "unripe"))
-    note, more = final_note(curves, any_runs, len(ripe) > 1), 0.165 * (len(curves) - 1) if any_runs else 0.0
+    note = final_note(curves, any_runs, len(right_titles(ripe, unripe)))
+    more = 0.165 * (len(curves) - 1) if any_runs else 0.0
     page = Page(ctx, 0.77 + more + 1.80 * ((len(ripe) + 1) // 2) + LINE * (note.count("\n") + 1))
     left, right = final_axes(page, 0.80 + more, ripe, unripe)
     for ax, key, by, choose, value in final_panels(left, right, ripe, unripe, runs[0].final["settings"]["trials"]):
@@ -366,8 +384,9 @@ def final_figure(ctx, curves: list[Curve], plot: str, name: str, any_runs: bool 
     page.save(name)
 
 
-def final_note(curves: list[Curve], any_runs: bool, right: bool) -> str:
-    """Which scenes and seed, what is new for these networks in the final test, what the marks mean, and unfinished tests."""
+def final_note(curves: list[Curve], any_runs: bool, right: int) -> str:
+    """Which scenes and seed, what is new for these networks in the final test, what the marks mean, and unfinished tests.
+    right: number of panels in the right column."""
     runs, mean = [r for c in curves for r in singles(c.run)], is_mean(curves)
     setting, fixed = runs[0].final["settings"], [not r.random for r in runs]
     if all(fixed):
@@ -378,22 +397,27 @@ def final_note(curves: list[Curve], any_runs: bool, right: bool) -> str:
     else:
         known = "The 5 backgrounds were also in the training."
     few = [c.label for c in curves for r in singles(c.run) if len(singles(c.run)) == 1
-           and any(np.count_nonzero(g.ripe_picked) < FEW for _, g in finished_cells(r.final).groupby("ripe"))]
+           and any(no_interval(g.ripe_picked, g.ripe) for n, g in finished_cells(r.final).groupby("ripe") if n > 1)]
     text = [] if any_runs else [scenes_and_seeds(runs_only(curves))]
     text += [f"Final test in new scenes, the same for every run, without exploration noise: one berry per plant, no leaves. No "
              f"network was trained on such scenes. {known}",
              f"One point = {setting['trials']} trials{' per seed' if mean else ''}"
-             + ("; right column: all numbers of unripe fruits together (unripe picks: 1 to 5), dashes = all picked." if right
-                else "."),
+             + ("; right column: all numbers of unripe fruits together, " if right else "")
+             + (".", "in % of all ripe fruits.",
+                "above in % of all ripe fruits, below in % of the trials with unripe fruits.")[right],
              f"Success = all ripe fruits picked within {setting['steps_per_ripe']} steps per ripe fruit, even if an unripe "
              f"fruit was picked too.",
              "Large marks: mean of the seeds. Small dots: the single seeds (equal ones cover each other)." if mean else
              ONE_NETWORK, *equal_text(curves)]
     if few and right:
-        text.append(f"Ripe picks per trial: no interval with fewer than {FEW} trials with a ripe pick ({', '.join(few)}).")
+        text.append(f"Ripe fruits picked: no interval with fewer than {FEW} trials with a ripe pick, or with a ripe fruit left "
+                    f"({', '.join(few)}).")
     unfinished = [f"{c.label} ({r.final['state']})" for c in curves for r in singles(c.run) if r.final["state"]]
     if unfinished:
         text.append(f"Test not finished: {', '.join(unfinished)}.")
+    part = [c.label for c in curves for r in singles(c.run) if not full_test(r.final["settings"])]
+    if 0 < len(part) < len(runs):                              # else the panels show it
+        text.append(f"Only a part of this test was played: {', '.join(dict.fromkeys(part))}.")
     return note_lines(*text)
 
 

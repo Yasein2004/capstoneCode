@@ -10,13 +10,15 @@ COMMON_TRAIN_FORMAT = [('frame', 'F', 'int'), ('step', 'S', 'int'),
                        ('episode', 'E', 'int'), ('episode_length', 'L', 'int'),
                        ('episode_reward', 'R', 'float'),
                        ('buffer_size', 'BS', 'int'), ('fps', 'FPS', 'float'),
-                       ('ripe_fruits_picked', 'RIPE', 'int'), ('success', 'SUC', 'int'),
+                       ('ripe_fruits_picked', 'RIPE', 'int'),
+                       ('ripe_fruits_picked_percent', 'RIPE%', 'percent'), ('success', 'SUC', 'int'),
                        ('total_time', 'T', 'time')]
 
 COMMON_EVAL_FORMAT = [('frame', 'F', 'int'), ('step', 'S', 'int'),
                       ('episode', 'E', 'int'), ('episode_length', 'L', 'int'),
                       ('episode_reward', 'R', 'float'),
                       ('ripe_fruits_picked', 'RIPE', 'float'),
+                      ('ripe_fruits_picked_percent', 'RIPE%', 'percent'),
                       ('total_time', 'T', 'time'),
                       ('success_rate', 'SR', 'float')]
 
@@ -66,9 +68,10 @@ class MetersGroup(object):
                     break
                 rows.append(row)
         with self._csv_file_name.open('w', newline='') as f:
+            # a column that the old rows of a resumed run do not have stays empty: 0 would be a false value
             writer = csv.DictWriter(f,
                                     fieldnames=sorted(data.keys()),
-                                    restval=0.0,
+                                    restval='',
                                     extrasaction='ignore')
             writer.writeheader()
             for row in rows:
@@ -98,6 +101,8 @@ class MetersGroup(object):
             return f'{key}: {value}'
         elif ty == 'float':
             return f'{key}: {value:.04f}'
+        elif ty == 'percent':
+            return f'{key}: {value:.1f}' if value == value else f'{key}: -'
         elif ty == 'time':
             value = str(datetime.timedelta(seconds=int(value)))
             return f'{key}: {value}'

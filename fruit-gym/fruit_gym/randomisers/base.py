@@ -13,8 +13,8 @@ class Randomiser(ABC):
     #: The wishes of env.reset(options={...}) this randomiser understands (see begin_episode).
     options: tuple = ()
 
-    def begin_episode(self, options: dict) -> None:
-        """Called at every reset before `apply`, with the options of env.reset ({} without any)."""
+    def begin_episode(self, options: dict, seed: Optional[int] = None) -> None:
+        """Called at every reset before `apply`, with the options ({} without any) and the seed of env.reset."""
 
     @abstractmethod
     def apply(self, *,

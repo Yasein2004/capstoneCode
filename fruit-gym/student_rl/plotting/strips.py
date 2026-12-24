@@ -28,10 +28,10 @@ from .style import GRID, INK, INK2, WIDTH, Page, key_line
 TIMES = (0, 100, 200, 500)
 STEPS_PER_SECOND = 20                        # of the arm; a video has one picture per step
 FILMED = 0                                   # the trainer films the first episode of an evaluation
-GRIPPER_SEED = 100_000                       # the random scene of this evaluation seed starts with two plants at the gripper
+AT_THE_GRIPPER = ("random_x02_bush", 100_000)   # only the scene filmed in the stopped run starts with plants at the gripper
 # The shown part of a picture of 480 x 360: left, right, top, bottom. The camera never moves, so one part fits all scenes: it
 # has the gripper from its start to the plants, without the line of text at the top of the videos.
-CROP = (50, 350, 50, 290)
+CROP = (50, 350, 75, 315)
 MARGIN, LEFT, GAP = 0.10, 1.32, 0.035        # inches: edge of the page, first picture of a row, white gap between pictures
 NEARLY_THE_SAME = 0.05                       # largest difference of the dormant ratio between the rows
 
@@ -110,7 +110,7 @@ def note(run: Run, betas: list[float]) -> str:
              f"Ripe picks at the left: in the whole episode (at most {run.period['train'] / STEPS_PER_SECOND:g}\u00a0s).",
              "Dormant ratio β of the actor: mean of the last training episode before the evaluation (DrM's target: "
              f"{run.target:g})."]
-    if run.random and run.cfg.get("eval_seed") == GRIPPER_SEED:
+    if (run.kind, run.cfg.get("eval_seed")) == AT_THE_GRIPPER:
         lines.append("The filmed scene starts with two plants at the gripper: red berries at the fingers are not picks.")
     if len(betas) > 1:
         lines.append("The rows show how the behaviour changes while the dormant ratio stays nearly the same."

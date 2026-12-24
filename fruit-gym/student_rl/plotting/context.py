@@ -7,7 +7,7 @@ import numpy as np
 
 from .roles import Roles
 from .runs import FIXED_RIPE, OWN, PARTS, REF_TAU, SAME, NotDrawable, Run, Seeds, singles
-from .style import SIDE, SIM_TEXT, Curve, draw_series, steps_text
+from .style import SIDE, SIM_TEXT, Curve, draw_series, side, steps_text
 
 TAU_NOTE = "τ in the legend is the training threshold."
 
@@ -46,7 +46,7 @@ class Context:
             if s is None or not np.isfinite(s.value).any():
                 continue
             x = c.run.middle if s.x is None else s.x
-            draw_series(page, ax, x + SIDE.get(c.key, 0) * c.run.steps, s, c.color, c.marker, rank, limits)
+            draw_series(page, ax, x + side(c), s, c.color, c.marker, rank, limits)
             self.log(plot, panel, c.key, s.value)
             if s.x is not None:
                 self.log(plot, f"{panel}_steps", c.key, np.where(np.isfinite(s.value), s.x, np.nan))

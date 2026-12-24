@@ -355,7 +355,8 @@ def test_random_runs_have_a_default_probe_that_shows_their_scenes(new_run, capsy
     out = capsys.readouterr().out
     assert "python -m student_rl.probe_scenes --run" in out and "--probe probes/probe_x02_bush_natural_2cam.npz" in out
     assert "copy that run's probe.npz to student_rl/probes/probe_x02_bush_natural_2cam.npz" in out
-    assert "the training scenes are fully random from about step 1,520,000; this run ends before that" in out
+    assert "their full range from about step 590,000;" in out  # 80% of the default 1,400,000 steps
+    assert "random in every episode from about step 1,120,000\n" in out
     assert (cfg["probe_path"], cfg["probe_sha256"]) == ("", "")
 
 
@@ -1650,15 +1651,17 @@ def test_a_run_without_a_probe_still_writes_the_training_rows(trainer, build, tm
     assert sorted({int(r["step"]) for r in rows}) == [30, 40, 50, 60]
 
 
-# train.csv / eval.csv columns before the diagnostics existed (HEAD 42f4431), the reward-term columns (r_*)
-# aside: the on/off comparison of the bit-identity test cannot see a column added to every run
+# train.csv / eval.csv columns before the diagnostics existed (HEAD 42f4431), and ripe_fruits_picked_percent (since
+# 2026-12-24), the reward-term columns (r_*) aside: the on/off comparison of the bit-identity test cannot see a
+# column added to every run
 TRAIN_COLUMNS = {"act_ms", "actor_dormant_ratio", "actor_ent", "actor_logprob", "actor_loss", "actor_std",
                  "awaken_step", "batch_reward", "buffer_size", "critic_dormant_ratio", "critic_loss", "critic_q1",
                  "critic_q2", "critic_target_q", "env_ms", "episode", "episode_length", "episode_reward", "fps",
                  "frame", "lambda", "predictor_dormant_ratio", "predictor_loss", "raw_episode_reward",
-                 "ripe_fruits_picked", "step", "success", "total_time", "unripe_fruits_picked", "update_ms"}
+                 "ripe_fruits_picked", "ripe_fruits_picked_percent", "step", "success", "total_time",
+                 "unripe_fruits_picked", "update_ms"}
 EVAL_COLUMNS = ["episode", "episode_length", "episode_reward", "frame", "raw_episode_reward", "ripe_fruits_picked",
-                "step", "success_rate", "total_time", "unripe_fruits_picked"]
+                "ripe_fruits_picked_percent", "step", "success_rate", "total_time", "unripe_fruits_picked"]
 
 
 def test_train_and_eval_csv_keep_their_columns(trainer, build, tmp_path):
@@ -1666,6 +1669,35 @@ def test_train_and_eval_csv_keep_their_columns(trainer, build, tmp_path):
     columns = read_csv(tmp_path / "run" / "train.csv")[0]
     assert {c for c in columns if not c.startswith("r_")} == TRAIN_COLUMNS
     assert read_csv(tmp_path / "run" / "eval.csv")[0] == EVAL_COLUMNS
+
+
+@pytest.mark.parametrize("more, score", [({}, [0.0, 3.0]), ({"score": "ripe picks first"}, [3.0, 0.0])])  # fixed, random scenes
+def test_the_ripe_fruit_picked_in_percent(trainer, build, tmp_path, monkeypatch, more, score):
+    """train.csv and eval.csv have it beside the picks, the captions show picked/present."""
+    cfg = small_cfg(trainer, probe_path="", probe_sha256="", num_train_frames=40)
+
+    training = iter([(1, 4), (2, 5), (0, 6), (5, 7)])  # ripe fruit picked, present: every training scene is another one
+
+    class Scenes(FakeEnv):  # the two evaluation scenes: 3 of 3 and 3 of 11
+        def reset(self, seed=None):
+            picked, present = {cfg.eval_seed: (3, 3), cfg.eval_seed + 1: (3, 11)}.get(seed) or next(training)
+            self.unwrapped = types.SimpleNamespace(ripe_ids=list(range(present)))  # as in the real one: not the wrapper itself
+            self.PICKS = {3: (picked, 0), 5: (0, 1)}
+            return super().reset(seed)
+
+    monkeypatch.setattr(trainer, "make_train_env", Scenes)
+    protocol = trainer.Workspace.eval_protocol
+    monkeypatch.setattr(trainer.Workspace, "eval_protocol", lambda self: {**protocol(self), **more})
+    ws, _ = train_run(build, cfg, tmp_path / "run")
+    train, evals = (read_csv(tmp_path / "run" / f"{name}.csv")[1] for name in ("train", "eval"))
+    assert [float(r["ripe_fruits_picked_percent"]) for r in train] == pytest.approx([25, 40, 0, 500 / 7])
+    assert [float(r["ripe_fruits_picked_percent"]) for r in evals] == pytest.approx([600 / 14] * 2)  # not the mean of 100 and 27.3
+    assert json.loads((tmp_path / "run" / "best.json").read_text())["score"][:2] == score  # picks per scene, not %
+    info = {"ripe_fruits_picked": 2, "unripe_fruits_picked": 1}  # the last scene is the second evaluation scene
+    assert ws._eval_caption(5, 0.5, info).endswith("| t 5 | reward 0.5 | ripe 2/11 | unripe 1")
+    assert ws._train_caption({"steps": 5, "ret": 0.5}, info).endswith("| t 5 | reward 0.5 | ripe 2/11 | unripe 1")
+    ws.env.env.unwrapped.ripe_ids = None  # not known: never an error (FakeEnv has no ripe_ids at all: every other test here)
+    assert ws._ripe_present() == 0
 
 
 def test_eval_episodes_csv_has_every_evaluation_episode(trainer, build, tmp_path, monkeypatch):

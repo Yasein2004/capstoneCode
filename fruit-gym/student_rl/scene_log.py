@@ -8,14 +8,20 @@ compare over the whole run.
 
     python fruit-gym/student_rl/scene_log.py fruit-gym/student_rl/runs/<run>      # the progress so far
 
-The report only reads the csv files, so it can run next to the training.
+The report only reads files of the run, so it can run next to the training.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import json
 from pathlib import Path
+
+try:
+    from . import easy_start
+except ImportError:  # started as a script
+    import easy_start
 
 FILE = "scenes.csv"
 COLUMNS = (
@@ -108,12 +114,34 @@ def _picked(rows: list[dict]) -> str:
     return f"{100 * sum(float(r['ripe_picked']) for r in rows) / ripe:.0f}%" if ripe else "-"
 
 
+def random_begin(run_dir: Path) -> int | None:
+    """The step at which the random scenes of this run began: the start of the first training episode in scenes.csv;
+    None if there is none."""
+    try:
+        with (Path(run_dir) / FILE).open(newline="") as f:
+            first = next((r for r in csv.DictReader(f) if r["split"] == "train"), None)
+        return None if first is None else int(float(first["frame"]) - float(first["steps"]))
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+
+
+def _easy_start_text(run_dir: Path) -> str:
+    """Until when the scenes get harder, from the settings of the run's last start (a run that began on the fixed
+    scene has its random scenes only there); '' if they are not known or there is no easy start."""
+    files = sorted(run_dir.glob("config_resume_*.json")) or [run_dir / "config.json"]
+    try:
+        ends = easy_start.complete_from(json.loads(files[-1].read_text(encoding="utf-8")), random_begin(run_dir))
+    except (OSError, ValueError, KeyError):
+        return ""
+    return "" if ends is None else (f" (the scenes get harder until about step {max(ends):,}; the places of the plants "
+                                    f"have their full range from about step {ends[0]:,})")
+
+
 def report(run_dir: Path, per: int = 50_000) -> str:
     with (Path(run_dir) / FILE).open(newline="") as f:
         rows = list(csv.DictReader(f))
     train = [r for r in rows if r["split"] == "train"]
-    lines = ["Training episodes with at least one ripe pick (the scenes get harder until about step 1,520,000; in the "
-             "run of 2026-12-23, 06:33, until 760,000):",
+    lines = [f"Training episodes with at least one ripe pick{_easy_start_text(Path(run_dir))}:",
              f"{'steps':>19} {'places':>7} {'random look':>12} {'normal look':>16} {'random look':>16} {'ripe picked':>12}"]
     blocks = sorted({(int(float(r["frame"])) - 1) // per for r in train})
     for b in blocks:

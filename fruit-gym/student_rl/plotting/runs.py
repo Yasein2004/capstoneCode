@@ -26,10 +26,13 @@ FIXED_RIPE = 4                               # ripe fruits of the fixed scenes
 ALL_BACKGROUNDS = 21                         # pictures in the project's folder of backgrounds
 TEST_TRIALS = 30                             # the test after training: at least this many trials ...
 TEST_SEED = {False: 17, True: 110_000}       # ... with this seed (fixed scene; random scenes)
+FINAL_RIPE, FINAL_UNRIPE, FINAL_TRIALS = (1, 2, 3, 4), (0, 1, 2, 3, 4, 5), 30      # the full final test (final_test.py)
+FINAL_STEPS, FINAL_SEED = 500, 200_000       # its steps per ripe fruit and its scenes
 OWN, SAME = "train", "probe"                 # dormancy.csv, source: the run's own training data; the same 512 inputs
 SOURCE_ERRORS = {SAME: ("probe:", "perturb_hook:", "setup:"),       # events.csv: errors that stop the measurements of a source
                  OWN: ("train:", "diag_fn:", "setup:")}
 SIM_MARKER = "SIMULATED_EXAMPLE_DATA.txt"    # the file that marks a simulated run folder
+START_FOLDER = Path(__file__).resolve().parents[3]                  # f_2: the printed commands are started there
 
 # The six parts: key, (network, part) in dormancy.csv, title ({cam} = the camera's name in config.json)
 PARTS = (("camera1", ("encoder", "cam0"), "Encoder camera 1 ({cam1})"),
@@ -51,6 +54,25 @@ class NotDrawable(Exception):
 
 def stop(message: str) -> None:
     raise SystemExit("STOP: " + message)
+
+
+def quoted(text: str) -> str:
+    """A text for a printed command: in quotes if it has a space or another special character."""
+    return f'"{text}"' if re.search(r"[^\w./:\\-]", text) else text
+
+
+def in_command(path: Path) -> str:
+    """A path inside a printed command: from the folder f_2 on if it lies there."""
+    path = Path(path).resolve()
+    return quoted((path.relative_to(START_FOLDER) if path.is_relative_to(START_FOLDER) else path).as_posix())
+
+
+def full_test(settings: dict) -> bool:
+    """The final test with all 24 combinations of ripe and unripe fruits, not only with some of them (--ripe 1), and with the
+    usual scenes and step limit."""
+    return (set(FINAL_RIPE) <= set(settings["ripe"]) and set(FINAL_UNRIPE) <= set(settings["unripe"])
+            and settings["trials"] >= FINAL_TRIALS
+            and (settings["steps_per_ripe"], settings["seed"]) == (FINAL_STEPS, FINAL_SEED))
 
 
 # ------------------------------------------------------------------------------------------------------ files
@@ -168,6 +190,7 @@ class Run:
         self.last_measured = {OWN: 0, SAME: 0}
         self.test, self.no_test = None, "no test in training scenes yet: " + self.test_command
         self.final, self.no_final = None, "no final test of checkpoint.pt"
+        self.final_tests: list[dict] = []     # every final test of checkpoint.pt: folder, settings, trials played and planned
 
     @property
     def setting(self):
@@ -186,10 +209,10 @@ class Run:
     @property
     def test_command(self) -> str:
         """The command of the test in training scenes that the plots accept, from the folder f_2."""
-        run = f"fruit-gym/student_rl/runs/{self.path.name}"
+        run, checkpoint = in_command(self.path), in_command(self.path / "checkpoint.pt")
         special = f"--randomize-domain --episodes {TEST_TRIALS} --seed {TEST_SEED[True]}" if self.random else \
             f"--episodes {TEST_TRIALS} --seed {TEST_SEED[False]} --stochastic"
-        return (f"python fruit-gym/student_rl/evaluate_record.py --run {run} --checkpoint {run}/checkpoint.pt "
+        return (f"python fruit-gym/student_rl/evaluate_record.py --run {run} --checkpoint {checkpoint} "
                 f"{special} --video-episodes 0 --no-show")
 
     # -------------------------------------------------------------------------------------------------- files
@@ -405,19 +428,20 @@ class Run:
         return f"it used MuJoCo {used}, the training {trained}: other physics" if used and trained and used != trained else ""
 
     def _read_final_test(self) -> None:
-        """The complete final test of the last checkpoint with the most trials (final_test.py; the newest of equal ones);
-        without a complete one, the one that is furthest."""
+        """The complete full final test of the last checkpoint (final_test.py). Without one, the test with the most trials: a
+        full one that was stopped, or a part of it; then the newest. A trial counts once, also if two programs played it."""
         found = []
         for path in (self.path / "evaluations").glob("*_final_test_*/trials.csv"):
             s = json.loads((path.parent / "settings.json").read_text(encoding="utf-8"))
             if re.split(r"[\\/]", s["checkpoint"])[-1] == "checkpoint.pt":
                 rows = read_csv(path, ("ripe", "unripe", "trial", "success", "success_clean", "ripe_picked", "unripe_grasped"),
-                                ("background", "stems_reached"))
+                                ("background", "stems_reached")).drop_duplicates(["ripe", "unripe", "trial"])
                 planned = len(s["ripe"]) * len(s["unripe"]) * s["trials"]
                 found.append((len(rows) >= planned, path.parent.name, s, rows, planned))
+                self.final_tests.append(dict(folder=path.parent.name, settings=s, played=len(rows), planned=planned))
         if not found:
             return
-        complete, name, s, rows, planned = max(found, key=lambda f: (f[0], len(f[3]), f[1]))
+        complete, name, s, rows, planned = max(found, key=lambda f: (f[0] and full_test(f[2]), len(f[3]), f[0], f[1]))
         if len(rows) == 0:
             self.no_final = f"no finished trial in {name}"
             return
@@ -605,7 +629,7 @@ class Run:
         if not self.random or first < 0:
             return 0
         n = fully_random_from(c["first_places"], c["places_episodes"], c["first_looks"], c["more_looks"])
-        if n is None:
+        if not n:                                                      # never, or no easy start (--full-random-percent 0)
             return 0
         episode = first + n                                            # the episodes before this one are easier
         t = self.train

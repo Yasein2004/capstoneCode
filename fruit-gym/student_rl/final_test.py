@@ -14,8 +14,9 @@ counts a grasped green stem as a failure, but does not say whether this holds in
 so report both.
 
 The step limit is shared by the ripe fruit of a scene and all of them must be picked, so the
-success rate falls with their number even if every single pick is equally good. ripe_picked
-and pick_steps show the single picks.
+success rate falls with their number even if every single pick is equally good. Therefore the
+percentage of all ripe fruit that was picked stands beside it; with one ripe fruit both are the
+same number. ripe_picked and pick_steps show the single picks.
 
 Main differences to the paper:
   - step limit: 500 steps (25 s) per ripe fruit, so 500, 1000, 1500 or 2000, instead of 300
@@ -46,7 +47,8 @@ Run it after training, from the folder f_2, with the Python that trained the run
     python fruit-gym/student_rl/final_test.py --resume <result folder>                         # continue after a stop
 
 On the RTX 3050 the full test takes up to about 8 to 13 hours with --no-show and 13 to 20 with
-the window; --ripe 1 takes 1 to 1.5 hours. Trials that succeed end earlier.
+the window; --ripe 1 takes 1 to 1.5 hours and is not enough for the plots. Trials that
+succeed end earlier.
 
 A window shows the third-person camera (zoom A) at screen size with the trial, the step and
 the score so far. It stands still for some seconds between trials, while the next scene is
@@ -58,7 +60,8 @@ Results, in <run>/evaluations/<timestamp>_final_test_<checkpoint>/ (or --out-dir
                     stems_reached: ripe stems that came between the open fingers (closer than
                     3 cm counts partly), so a trial without a pick shows whether it was close
     summary.csv     one row per combination: successes, rate and its 95% interval (Wilson),
-                    mean_ripe_picked (per trial), median_steps_success (steps of the successes)
+                    mean_ripe_picked (per trial), ripe_fruits_picked_percent (of all ripe fruit of
+                    these trials), median_steps_success (steps of the successes)
     settings.json   checkpoint, step limit, seed, scene settings and versions
 """
 
@@ -93,6 +96,7 @@ from fruit_gym.randomisers.fruit_pose import _axis_angle_to_quat, _quat_mul
 
 from .env_factory import ENV_ID
 from .evaluate import _non_negative_int, _positive_int, load_agent, validate_action
+from .returns import picked_percent
 from .third_person import LiveView, screen_fit_size
 from .train_env import CAMERAS, MultiCameraStateObservation, TrainEnvConfig, environment_fingerprint
 
@@ -247,6 +251,7 @@ def summarise(rows: list[dict]) -> list[dict]:
             rate_low=round(low, 4), rate_high=round(high, 4),
             successes_clean=sum(r["success_clean"] for r in cell),
             mean_ripe_picked=round(float(np.mean([r["ripe_picked"] for r in cell])), 4),
+            ripe_fruits_picked_percent=round(picked_percent(sum(r["ripe_picked"] for r in cell), ripe * n), 1),
             trials_unripe_grasped=sum(r["unripe_grasped"] > 0 for r in cell),
             median_steps_success=float(np.median(steps)) if steps else "", limit=cell[0]["limit"],
         ))
@@ -254,13 +259,14 @@ def summarise(rows: list[dict]) -> list[dict]:
 
 
 def print_table(summary: list[dict]) -> None:
-    """Successes / trials: one line per number of ripe fruit, one column per number of unripe."""
+    """Successes / trials and the ripe fruit picked: one line per number of ripe fruit, one column per number of unripe."""
     if not summary:
         return
     unripe = sorted({s["unripe"] for s in summary})
-    for column, title in (("successes", "successes / trials (all ripe fruit picked)"),
-                          ("successes_clean", "the same, without grasping an unripe fruit")):
-        cells = {(s["ripe"], s["unripe"]): f"{s[column]}/{s['trials']}" for s in summary}
+    for title, text in (("successes / trials (all ripe fruit picked)", "{successes}/{trials}"),
+                        ("the same, without grasping an unripe fruit", "{successes_clean}/{trials}"),
+                        ("ripe fruit picked, in % of all ripe fruit", "{ripe_fruits_picked_percent:.0f}%")):
+        cells = {(s["ripe"], s["unripe"]): text.format(**s) for s in summary}
         print(f"\n{title}")
         print("  unripe fruit:" + "".join(f"{u:>8}" for u in unripe))
         for ripe in sorted({s["ripe"] for s in summary}):
@@ -287,15 +293,17 @@ def write_summary(out_dir: Path, rows: list[dict]) -> None:
 
 
 def read_trials(path: Path) -> list[dict]:
-    """The finished trials; a last row cut off by a crash is dropped (that trial runs again)."""
-    rows = []
+    """The finished trials; a last row cut off by a crash is dropped (that trial runs again). A trial that two programs
+    played at the same time counts once."""
+    rows = {}
     with path.open(newline="") as f:
         for raw in csv.DictReader(f):
             try:
-                rows.append({k: raw[k] if k in TEXT_FIELDS else int(raw[k]) for k in TRIAL_FIELDS})
+                row = {k: raw[k] if k in TEXT_FIELDS else int(raw[k]) for k in TRIAL_FIELDS}
             except (TypeError, ValueError):
                 break
-    return rows
+            rows.setdefault((row["ripe"], row["unripe"], row["trial"]), row)
+    return list(rows.values())
 
 
 def _sha256(path: Path) -> str:
@@ -464,6 +472,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         window = TestWindow(LiveView(f"Final test - {checkpoint.parent.name}", screen_fit_size(),
                                      samples=8, shadow_size=4096))
         print(f"final test at step {settings['checkpoint_step']}, trials to run: {len(todo)}")
+        missing = set(RIPE_COUNTS) - set(settings["ripe"]) or set(UNRIPE_COUNTS) - set(settings["unripe"])
+        if missing or settings["trials"] < TRIALS or (settings["steps_per_ripe"], settings["seed"]) != (
+                STEPS_PER_RIPE, BASE_SEED):
+            print("note: this is not the full final test. The plots and tables need all "
+                  f"{len(RIPE_COUNTS) * len(UNRIPE_COUNTS) * TRIALS} trials with the usual settings: start it only with "
+                  "--run (and --no-show). It begins with 1 ripe fruit, and --resume continues it after a stop")
         print(f"results in {out_dir}")
         print("type v in this terminal to open or close the window; Ctrl+C stops, finished trials are kept")
         if args.show:
@@ -493,6 +507,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 row = run_trial(agent, env, ripe=ripe, unripe=unripe, trial=trial, limit=limit, watch=watch,
                                 seed=trial_seed(settings["seed"], ripe, unripe, trial))
                 rows.append(row)
+                fruit = picked_percent(sum(r["ripe_picked"] for r in (*cell, row)), ripe * (len(cell) + 1))
                 writer.writerow(row)
                 f.flush()
                 write_summary(out_dir, rows)
@@ -503,7 +518,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 left = _hours(steps_left * per_step + (len(todo) - number) * sum(building) / number)
                 print(f"  trial {trial + 1:>3}/{settings['trials']}: {'success' if row['success'] else 'failed '} "
                       f"picked {row['ripe_picked']}/{ripe}, unripe grasped {row['unripe_grasped']}, "
-                      f"{row['steps']} steps | {wins + row['success']}/{len(cell) + 1}"
+                      f"{row['steps']} steps | {wins + row['success']}/{len(cell) + 1}, fruit {fruit:.0f}%"
                       + (f" | about {left} left if no trial succeeds" if steps_left else ""), flush=True)
     except KeyboardInterrupt:
         stopped = True

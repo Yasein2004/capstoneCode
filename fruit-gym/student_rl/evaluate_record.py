@@ -11,8 +11,9 @@ negative even in a successful episode). The episode limit is the run's own (2000
 2026-12-19) unless --episode-limit is given. In addition it writes, to
 <run>/evaluations/<timestamp>_<checkpoint>/ (or --out-dir):
 
-    summary.json      the summary, the checkpoint and its training step, every environment
-                      setting, the video settings and the command line
+    summary.json      the summary with the ripe fruits picked in % (of all ripe fruits of the
+                      episodes), the checkpoint and its training step, every environment setting,
+                      the video settings and the command line
     episodes.csv      one row per episode: seed, return, raw_return, length, success, ripe /
                       unripe picks, how many ripe and unripe fruits there were at the start and
                       which were ripe and the background
@@ -32,7 +33,8 @@ scenes again (the picks can still differ a little: the policy is not exactly rep
 GPU). With only --green-fruits, the scene's own number of fruits is ripe (4 in the stage-1 scenes); with only
 --ripe-fruits, all other berries stay (20 minus the ripe ones) in their own colours. Without both,
 the scene is the run's stage-1 scene; for a run trained with --randomize-domain, give that option
-here too. An episode is a success when all of its ripe fruits are picked.
+here too. An episode is a success when all of its ripe fruits are picked. At the end the terminal
+also shows how many of all ripe fruits were picked, in numbers and in %.
 
 While it runs, a live window shows the same view as large as the screen allows (it can be
 resized or maximised; the full-resolution frames are scaled to it). Type v in the terminal to
@@ -75,7 +77,7 @@ import numpy as np
 import torch  # before the first env.reset, so MuJoCo renders on the NVIDIA GPU
 
 from .evaluate import _non_negative_int, _positive_int, build_parser, evaluate, load_agent
-from .returns import EPISODE_REWARD_DEFINITION, task_reward
+from .returns import EPISODE_REWARD_DEFINITION, picked_percent, task_reward
 from .ripe_fruits import GREEN_FRUIT_CHOICES, RIPE_FRUIT_CHOICES, RandomFruits
 from .third_person import CODECS, TEST_VIDEO_SIZE, ZOOM_A, EpisodeVideo, LiveView, screen_fit_size
 from .train_env import (CAMERAS, REWARD_MODES, TrainEnvConfig, environment_fingerprint, make_train_env,
@@ -235,6 +237,19 @@ class EpisodeFiles:
             self._file = self._writer = None
 
 
+def picked_of_all(records: Sequence[dict]) -> tuple[dict, str]:
+    """How many of all ripe fruits were picked, all episodes together: two values for summary.json, and one line to read.
+    "Every ripe fruit picked" is counted from the picks: success comes only when the last picked fruit has disappeared, so
+    it misses a pick in the last 20 steps of an episode."""
+    picked, present = (sum(r[k] for r in records) for k in ("ripe_fruits_picked", "ripe_fruits_at_start"))
+    percent = round(picked_percent(picked, present), 1) if present else None
+    every = sum(r["ripe_fruits_picked"] >= r["ripe_fruits_at_start"] > 0 for r in records)
+    return dict(ripe_fruits_at_start=present, ripe_fruits_picked_percent=percent), (
+        f"ripe fruits picked: {picked} of {present}" + (f" ({percent:.1f}%)" if present else "")
+        + f" | every ripe fruit picked: {every} of {len(records)} episodes"
+        f" | unripe picks: {sum(r['unripe_fruits_picked'] for r in records)}")
+
+
 class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
     """Shows real defaults only: where the default is None, the help text says what happens."""
 
@@ -372,6 +387,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             pass
     seconds = time.perf_counter() - started
+    numbers, picked_line = picked_of_all(records)
+    summary.update(numbers)
 
     for record in records:
         print(json.dumps(record, sort_keys=True))
@@ -406,6 +423,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                  *(["--seed", str(args.seed)] if new_seed else [])],
     )
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, default=str))
+    print(picked_line)
     print(f"results written to {out_dir}")
     return 0
 

@@ -15,7 +15,8 @@ import numpy as np
 from .context import harder_text, runs_only, scenes_and_seeds
 from .dormancy import INPUTS, measured_on
 from .roles import LABELS, differences
-from .runs import HALF, OTHER_TAUS, OWN, PARTS, REF_TAU, SAME, TEST_TRIALS, NotDrawable, Run, Seeds, Series, singles
+from .runs import (FINAL_RIPE, FINAL_UNRIPE, HALF, OTHER_TAUS, OWN, PARTS, REF_TAU, SAME, TEST_TRIALS, NotDrawable, Run,
+                   Seeds, Series, full_test, singles)
 from .style import GREY, SIM_TEXT, Curve, blocks_text, steps_text
 from .trials import SAME_FINAL, final_settings, fruit_share, paired_difference
 
@@ -34,6 +35,7 @@ RULE = ("Rule, fixed before any result: score of a run = ripe picks minus unripe
 FROM_BLOCK = ("From block = the first block of 100K steps from which it holds in every block until the end. Learned to pick = "
               "at least half of the training episodes have a ripe pick in each of the last two finished blocks.")
 NO_TEST, NOT_FINISHED, NO_DATA, FEW = "no test yet", "not finished", "no data", "too few dormant units"
+NOT_FULL = "not the full test"
 FINAL, TEST = "Final test in new scenes", "Test in training scenes"
 
 
@@ -153,18 +155,21 @@ def decide(found) -> dict:
 
 # ------------------------------------------------------------------------------------------------------ rows: tests
 def final_trials(run: Run, ripe: int | None = None):
-    """The trials of the final test with this number of ripe fruits (None: all numbers), or why they are missing."""
+    """The trials of the final test with this number of ripe fruits, or why they are missing. None: all 24 combinations of
+    the full test; a test with fewer fruits is easier, so its mean must not stand beside that of a full one."""
     if run.final is None or ripe not in (None, *run.final["settings"]["ripe"]):
         return NO_TEST
     plan, rows = run.final["settings"], run.final["rows"]
-    numbers = plan["ripe"] if ripe is None else [ripe]
-    rows = rows[rows.ripe.isin(numbers)]
-    return rows if len(rows) >= len(numbers) * len(plan["unripe"]) * plan["trials"] else NOT_FINISHED
+    if ripe is None and not full_test(plan):
+        return NOT_FULL
+    numbers, unripe = (FINAL_RIPE, FINAL_UNRIPE) if ripe is None else ([ripe], plan["unripe"])
+    rows = rows[rows.ripe.isin(numbers) & rows.unripe.isin(unripe)]
+    return rows if len(rows) >= len(numbers) * len(unripe) * plan["trials"] else NOT_FINISHED
 
 
 def final_test_rows(runs: list[Run]) -> dict[str, Cell]:
-    """The final test: trials in which every ripe fruit was picked, trials with an unripe pick, and how many ripe fruits were
-    reached and picked in all trials together."""
+    """The final test: trials in which every ripe fruit was picked, trials with an unripe pick, how many ripe fruits were
+    reached per trial, and the ripe fruits picked in %, the last three over all trials together."""
     def count(rows, column: str, unripe: int):
         """(k, n): in k of the n trials with `unripe` or more unripe fruits, `column` is above 0."""
         if isinstance(rows, str):
@@ -177,9 +182,11 @@ def final_test_rows(runs: list[Run]) -> dict[str, Cell]:
     table["1 ripe fruit: solved without an unripe pick"] = trials([count(final_trials(r, 1), "success_clean", 0) for r in runs])
     table["trials with an unripe pick"] = trials([count(final_trials(r), "unripe_grasped", 1) for r in runs])
     every = [final_trials(r) for r in runs]
-    for what, column in (("stems between the open fingers", "stems_reached"), ("picks", "ripe_picked")):
-        means = [t if isinstance(t, str) else NO_DATA if t[column].isna().any() else float(t[column].mean()) for t in every]
-        table[f"ripe {what} per trial (all numbers of fruits)"] = cell(means)
+    table["ripe stems between the open fingers per trial (all numbers of fruits)"] = cell([
+        t if isinstance(t, str) else NO_DATA if t.stems_reached.isna().any() else float(t.stems_reached.mean()) for t in every])
+    first = "" if isinstance(every[0], str) else f"{int(every[0].ripe_picked.sum())} of {int(every[0].ripe.sum())} fruits"
+    table["ripe fruits picked (%), all numbers of fruits"] = interval(
+        [t if isinstance(t, str) else fruit_share(t.ripe_picked, t.ripe) for t in every], number(1), first)
     return table
 
 
@@ -248,7 +255,9 @@ def training_rows(runs: list[Run]) -> dict[str, Cell]:
     last = lambda get, write: cell([last_block(r, get(r)) for r in runs], write)  # noqa: E731
     per_100 = lambda s: s._replace(value=100 * s.value)  # noqa: E731
     picking = lambda r: r.reward_part("picking") if r.reward_has_parts else None  # noqa: E731
-    return {"ripe picks per episode": last(lambda r: r.block("ripe"), number(2)),
+    percent = {"ripe fruits picked (%)": last(lambda r: None if r.scenes is None else r.fruit_share("train"), number(1))
+               } if runs[0].random else {}
+    return {"ripe picks per episode": last(lambda r: r.block("ripe"), number(2)), **percent,
             "unripe picks per 100 episodes": last(lambda r: per_100(r.block("unripe")), number(1)),
             "cumulative reward (median)": last(lambda r: r.block("reward", "median"), number(0)),
             "reward from picking (median)": last(picking, number(0)),
@@ -454,7 +463,7 @@ def test_notes(ctx, columns: list[tuple[Curve, dict]], table: str) -> list[str]:
         where = ("in new scenes of the training kind, the same for every run, without exploration noise" if runs[0].random else
                  "in the fixed scene, with the exploration noise that the run had at the end")
         notes.append(f"Test in training scenes: {test[0]['trials']} trials {where}.")
-    if any("[" in c.text for _, groups in columns for c in groups[TEST].values()):
+    if any("[" in c.text for _, groups in columns for group in (FINAL, TEST) for c in groups[group].values()):
         notes.append("[x to y] = 95% interval for these trials of one trained network, not for other seeds.")
     return notes
 

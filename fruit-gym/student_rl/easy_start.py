@@ -3,13 +3,19 @@
 Two things grow over the first episodes; everything else of the random scenes is there from the start:
 
   places  how far the plants may hang from their places in the stage-1 scene, as a share of the full
-          range: first_places at episode 1, in a straight line to 1.0 at episode 401 (step 800,000).
+          range: first_places at episode 1, in a straight line to 1.0.
   look    how many episodes have a random background, light, table and plant colours.  Every block of
-          20 episodes has an exact number of them, at random positions: 1 in the first two blocks, 2
-          in the next two, ... 20 of 20 from episode 761 on (step 1,520,000 with 2,000 steps per episode).
+          20 episodes has an exact number of them, at random positions: 1 in the first block, then
+          more and more, at last all 20.
           The backgrounds come from a shuffled list, each one once before any is repeated, the one
           of the normal look last.  All other episodes have the normal look of the settings file: the
           light and the table of the stage-1 scene and one background.
+
+How long this takes is a percentage of the run (growth(); --full-random-percent, default 80): the look is
+complete there, the places always at 10/19 of that time.  With 2,000,000 steps in episodes of 2,000: the
+full range of places from episode 422 on (step 842,000), a random look in every episode from episode 801 on
+(step 1,600,000).  The trainer calculates this once, when the random scenes begin, and saves the result with
+the run, so a resumed or an extended run keeps its growth.
 
 Everything follows from the run's seed and the episode number alone, so a resumed run goes on with
 this schedule exactly where it stopped.  Evaluations never use it: they are fully random from the
@@ -23,6 +29,18 @@ import math
 import numpy as np
 
 BLOCK = 20  # episodes; one of them is 5%
+FULL_RANDOM_PERCENT = 80.0  # of a new run, without --full-random-percent
+PLACES_PART = 10 / 19  # the places are complete after this part of the time the look takes (chosen, not measured)
+
+
+def growth(percent: float, episodes: float, first_looks: int = 1) -> tuple[int, int, float]:
+    """(places_episodes, first_looks, more_looks) for `episodes` training episodes that are fully random from
+    `percent` of them on, rounded up to whole blocks of 20.  0: fully random from the first episode on."""
+    if percent <= 0:
+        return 0, BLOCK, 0.0
+    blocks = max(1, math.ceil(round(percent * episodes / (100 * BLOCK), 9)))
+    more = math.ceil((BLOCK - first_looks) / blocks * 1e9) / 1e9  # rounded up, because random_looks rounds down
+    return round(blocks * BLOCK * PLACES_PART), first_looks, more
 
 
 def backgrounds_of(env) -> tuple[int, int]:
@@ -52,6 +70,22 @@ def fully_random_from(first_places: float, places_episodes: int, first_looks: in
     places = 0 if first_places >= 1 else max(0, int(places_episodes))
     looks = 0 if first_looks >= BLOCK else BLOCK * math.ceil((BLOCK - first_looks) / more_looks)
     return max(places, looks)
+
+
+def complete_from(settings: dict, begin: int | None = None) -> tuple[float, float] | None:
+    """The steps from which on a run with these settings (its config.json) has the full range of places and a
+    random look in every episode, if the episodes have their full length (math.inf: never).  begin: the step
+    at which the random scenes began; None: all earlier episodes count with their full length.  Returns None
+    for a run without an easy start."""
+    start = settings.get("easy_start_episode", -1)
+    if not settings.get("randomize_domain") or start < 0:
+        return None
+    ends = (fully_random_from(settings["first_places"], settings["places_episodes"], BLOCK, 0),
+            fully_random_from(1, 0, settings["first_looks"], settings["more_looks"]))
+    if ends == (0, 0):
+        return None
+    begin = start * settings["episode_limit"] if begin is None else begin
+    return tuple(math.inf if n is None else begin + n * settings["episode_limit"] for n in ends)
 
 
 def _positions(seed: int, block: int, first: int, more: float) -> np.ndarray:

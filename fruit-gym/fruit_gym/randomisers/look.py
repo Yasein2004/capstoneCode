@@ -4,6 +4,9 @@ Used by settings with a `look` block (configs/x02_bush_natural.yaml).  An episod
 look (the default) or the normal look of that block: one background, the light and table of the stage-1
 scene and always the same shades of green.  The trainer asks for one with
 env.reset(options={"random_look": bool, "background": index}); see student_rl/easy_start.py.
+
+With `background_by_seed: true` in that block, a random look without such a wish has background number
+seed % 5 (with 5 backgrounds): the five evaluation scenes, seeds 100000 to 100004, show each one once.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ class LookRandomiser(Randomiser):
     needs_ctx = True
     options = ("random_look", "background")
 
-    def __init__(self, parts: Sequence[Randomiser], normal: Mapping):
+    def __init__(self, parts: Sequence[Randomiser], normal: Mapping, background_by_seed: bool = False):
         skies = [p for p in parts if isinstance(p, SkyboxRandomiser)]
         if len(skies) != 1:
             raise ValueError("a look needs exactly one skybox randomiser")
@@ -38,12 +41,13 @@ class LookRandomiser(Randomiser):
         names = [path.name for path in self.backgrounds]
         if self.normal["background"] not in names:
             raise ValueError(f"the normal look's background {self.normal['background']!r} is not in {names}")
-        self.random_look, self.background = True, None
+        self.by_seed = bool(background_by_seed)
+        self.random_look, self.background, self.seed = True, None, None
         self.background_name = ""
 
-    def begin_episode(self, options: Mapping) -> None:
+    def begin_episode(self, options: Mapping, seed: int | None = None) -> None:
         self.random_look = bool(options.get("random_look", True))
-        self.background = options.get("background")
+        self.background, self.seed = options.get("background"), seed
         if self.background is not None and not 0 <= int(self.background) < len(self.backgrounds):
             raise ValueError(f"background must be 0 to {len(self.backgrounds) - 1}, got {self.background!r}")
 
@@ -51,6 +55,8 @@ class LookRandomiser(Randomiser):
         own = np.random.default_rng(int(rng.integers(2**63 - 1)))
         if self.random_look:
             index = own.integers(len(self.backgrounds)) if self.background is None else self.background
+            if self.by_seed and self.background is None and self.seed is not None:
+                index = self.seed % len(self.backgrounds)  # drawn above all the same: light and colours stay
             path = self.backgrounds[int(index)]
             for part in self.parts:
                 part.apply(spec=spec, model=model, data=data, rng=own, ctx=ctx)

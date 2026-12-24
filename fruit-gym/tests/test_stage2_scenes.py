@@ -1,8 +1,9 @@
 """The random scenes of stage 2 (--randomize-domain on the bush of stage 1).
 
 configs/x02_bush_natural.yaml: the depth spread of the stage-1 bush, leaves that never cover or touch a
-strawberry, every ripe fruit in reach and one in view, unripe berries without red, a level arm start,
-5 natural backgrounds; and the easy start's wishes (env.reset options places, random_look, background).
+strawberry, every ripe fruit in reach and one in view, no plant at the arm, unripe berries without red, a
+level arm start, 5 natural backgrounds; and the easy start's wishes (env.reset options places, random_look,
+background).
 The schedule itself and the lists of backgrounds are tested in test_easy_start.py.
 """
 
@@ -118,7 +119,7 @@ def flat(tree, name=""):
 def test_settings_are_pinned():
     """Runs are resumed and evaluated by the scene's NAME, so the file of a run must never change: a
     new kind of random scenes needs a new file and a new name (train_env.RANDOM_SCENES).
-    (x02_bush_natural.yaml is this file with 5 backgrounds: test_easy_start.py.)"""
+    (x02_bush_natural.yaml is this file with 5 backgrounds and the check of the arm: test_easy_start.py.)"""
     old, new = (flat(yaml.safe_load((CONFIGS / name).read_text(encoding="utf-8"))["domain_randomization"])
                 for name in ("multi_strawb.yaml", "x02_bush_random.yaml"))
     changed = {k: new[k] for k in new if new[k] != old.get(k) and not k.startswith("look.normal.")
@@ -182,6 +183,47 @@ def test_ripe_fruit_is_in_reach_and_in_view_and_leaves_never_cover_or_touch(env,
         env.step(np.zeros(env.action_space.shape, dtype=np.float32))
     assert np.linalg.norm(data.geom_xpos[leaves] - before, axis=1).max() < 0.01
     assert leaf_contacts(u) == []
+
+
+def nearest_plant(u, far=0.03):
+    """The smallest distance (m, at most `far`) between a solid part of the arm and one of a fruit plant, and how
+    many fruit plants touch the arm."""
+    model, data = u.model, u.data
+    root = model.body_rootid[model.geom_bodyid]
+    solid = (model.geom_contype != 0) | (model.geom_conaffinity != 0)
+    arm = np.flatnonzero(solid & (root == model.body_rootid[model.body("hand").id]))
+    parts = np.flatnonzero(solid & np.isin(root, fruit_plants(u)))
+    pairs = [(int(c.geom1), int(c.geom2)) for c in data.contact[:data.ncon]]
+    touching = {int(root[b]) for a, b in pairs + [(b, a) for a, b in pairs] if a in arm and b in parts}
+    return min(mujoco.mj_geomDistance(model, data, int(a), int(p), far, None) for a in arm for p in parts), len(touching)
+
+
+def test_no_plant_hangs_at_the_arm_at_its_start(env, monkeypatch):
+    """In the first evaluation scene (seed 100000) two plants lay on the gripper before the episode began."""
+    u = env.unwrapped
+    rule = next(r for r in u._randomisers if isinstance(r, RipeInReach))
+    assert rule.arm_gap == 0.03
+    with monkeypatch.context() as patch:
+        patch.setattr(rule, "arm_gap", None)  # without the rule, as in the run of 2026-12-23, 06:33
+        env.reset(seed=100_000)
+        distance, touching = nearest_plant(u)
+        assert distance < 0 and touching == 2 and u._last_reset_stats["attempts"] == 3
+    env.reset(seed=100_000)
+    assert nearest_plant(u) == (0.03, 0) and u._last_reset_stats["attempts"] == 7
+    assert u._last_reset_stats["background"] == FIVE[0]  # by the seed: each evaluation scene has another one
+
+    # a berry that only comes near counts too, before the physics reports a contact
+    berry = u.fruit_instances[u.red_blocks[0]].fruit_geoms[0]
+    plant = int(u.model.body_rootid[u.model.geom_bodyid[berry]])
+    u.model.body_pos[plant] += u.data.site_xpos[u._pinch_site_id] + [0.25, 0, 0] - u.data.geom_xpos[berry]
+    for _ in range(50):  # from in front towards the gripper, 5 mm at a time
+        mujoco.mj_forward(u.model, u.data)
+        distance, touching = nearest_plant(u)
+        assert rule._plant_at_the_arm(u) == (distance < 0.03)
+        if distance < 0.03:
+            break
+        u.model.body_pos[plant][0] -= 0.005
+    assert 0.02 < distance < 0.03 and touching == 0
 
 
 def test_an_error_in_the_leaf_rule_costs_only_the_leaves(env, monkeypatch, capsys):

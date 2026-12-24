@@ -20,7 +20,8 @@ pd = pytest.importorskip("pandas")
 pytest.importorskip("matplotlib")
 pytest.importorskip("yaml")
 
-from student_rl.plotting import learning, make_plots, roles, runs, strips, style, tables, trials  # noqa: E402
+from student_rl.plotting import (dormancy, learning, make_plots, roles, runs, signals, strips, style, tables,  # noqa: E402
+                                 trials)
 from student_rl.plotting.example_data import write_examples  # noqa: E402
 from student_rl.plotting.roles import Found, Roles  # noqa: E402
 from student_rl.plotting.runs import OWN, SAME, NotDrawable, Run, Seeds, Series, grouped, over_seeds  # noqa: E402
@@ -132,7 +133,7 @@ def test_the_reward_of_the_evaluations_comes_from_one_file_for_the_whole_run(one
 
 def test_when_the_scenes_are_fully_random_and_when_a_run_has_learned_to_pick(one_run):
     run = Run(one_run).load()
-    assert run.full_difficulty == 1_520_000  # the trainer's easy start: 760 episodes of 2,000 steps
+    assert run.full_difficulty == 1_520_000  # the easy start of the example runs: 760 episodes of 2,000 steps
     n = len(run.train)
     run.train["ripe"] = np.where(np.arange(n) < n // 3, 0, 1)  # one ripe pick in every episode after the first block
     assert run.learned_to_pick and run.half_from(1) == 1 and run.half_from(2) is None
@@ -157,6 +158,13 @@ def test_a_reward_with_its_shaping_is_named(one_run):
 ])
 def test_the_filmed_evaluations_are_chosen_by_a_rule(picks, chosen):
     assert [step for step, _ in strips.choose(picks)] == chosen
+
+
+@pytest.mark.parametrize("scene, words", [("x02_bush", True), ("x02_bush_natural", False), ("original", False)])
+def test_only_the_stopped_run_is_filmed_with_plants_at_the_gripper(one_run, scene, words):
+    change_json(one_run / "config.json", scene=scene)
+    run = Run(one_run).load()
+    assert run.cfg["eval_seed"] == 100_000 and ("two plants at the gripper" in strips.note(run, [0.1])) == words
 
 
 # ---------------------------------------------------------------------------
@@ -253,6 +261,10 @@ def test_copies_and_unreadable_folders_are_left_out(random_runs, tmp_path):
     found = Found(arguments(folder))
     assert names(found.repeat) == ["17_shared_repeated"] and len(found.shared) == 2
     assert sorted(line.split(" (")[1][:12] for line in found.unused) == ["a copy of 20", "its settings"]
+    train = pd.read_csv(run / "train.csv", dtype=str, keep_default_na=False)  # the original was resumed with a newer version
+    train.insert(3, "a_new_column", ["", *["1.0"] * (len(train) - 1)])
+    train.to_csv(run / "train.csv", index=False)
+    assert len([line for line in Found(arguments(folder)).unused if "a copy of" in line]) == 1
 
 
 def test_a_seed_that_only_one_mode_has_is_not_part_of_the_mean(random_runs, tmp_path):
@@ -341,11 +353,129 @@ def test_a_short_final_test_does_not_replace_the_full_one(one_run):
     run = Run(one_run).load()
     assert run.final["folder"] == full.name and len(run.final["rows"]) == 720 and not run.final["state"]
     assert any(later.name in note for note in run.notes)
+    change_json(later / "settings.json", trials=150)  # a part with more trials than the full test, and finished
+    many = pd.concat([rows[rows.ripe == "1"].assign(trial=lambda t, i=i: t.trial.astype(int) + 30 * i) for i in range(5)])
+    many.to_csv(later / "trials.csv", index=False)
+    run = Run(one_run).load()
+    assert len(many) == 900 and run.final["folder"] == full.name
     for folder, rows in ((full, 100), (later, 0)):  # both stopped: the one that is furthest is worth finishing
         lines = (folder / "trials.csv").read_text().splitlines(keepends=True)
         (folder / "trials.csv").write_text("".join(lines[:1 + rows]))
     run = Run(one_run).load()
     assert run.final["folder"] == full.name and run.final["state"] == "100 of 720 trials"
+    many[:150].to_csv(later / "trials.csv", index=False)  # both stopped, and the part is further
+    assert Run(one_run).load().final["folder"] == later.name
+
+
+def test_a_trial_that_two_programs_played_counts_once(one_run):
+    path = next((one_run / "evaluations").glob("*_final_test_*")) / "trials.csv"
+    before, rows = Run(one_run).load().final["rows"], pd.read_csv(path)
+    again = rows[500:].assign(success=1 - rows.success, ripe_picked=0)  # the graphics card is not exactly repeatable
+    pd.concat([rows, again]).to_csv(path, index=False)
+    run = Run(one_run).load()
+    pd.testing.assert_frame_equal(run.final["rows"], before)
+    assert run.final_tests[0]["played"] == 720 and make_plots.final_command(run) == ""
+
+
+def keep_ripe(folder: Path, *numbers: int) -> Path:
+    """Makes a final test out of a full one that was started with --ripe <numbers>, and finished."""
+    change_json(folder / "settings.json", ripe=list(numbers))
+    rows = pd.read_csv(folder / "trials.csv", dtype=str, keep_default_na=False)
+    rows[rows.ripe.isin([str(n) for n in numbers])].to_csv(folder / "trials.csv", index=False)
+    return folder
+
+
+def test_the_full_final_test_is_that_of_the_program():
+    final_test = pytest.importorskip("student_rl.final_test")
+    assert (runs.FINAL_RIPE, runs.FINAL_UNRIPE, runs.FINAL_TRIALS, runs.FINAL_STEPS, runs.FINAL_SEED) == (
+        final_test.RIPE_COUNTS, final_test.UNRIPE_COUNTS, final_test.TRIALS, final_test.STEPS_PER_RIPE, final_test.BASE_SEED)
+    full = dict(ripe=[1, 2, 3, 4], unripe=[0, 1, 2, 3, 4, 5], trials=30, steps_per_ripe=500, seed=200_000)
+    assert runs.full_test(full) and runs.full_test({**full, "unripe": list(range(8)), "trials": 50})
+    for part in ({"ripe": [1]}, {"ripe": [2, 3, 4]}, {"unripe": [0, 5]}, {"trials": 10}, {"steps_per_ripe": 300}, {"seed": 5}):
+        assert not runs.full_test({**full, **part})
+
+
+def test_with_one_ripe_fruit_the_percentage_is_the_success_rate():
+    one = pd.DataFrame({"ripe": [1] * 30, "ripe_picked": [1] * 30})
+    assert trials.picked_share(one) == trials.share(30, 30) and trials.share(30, 30)[1] < 90  # not "100 to 100"
+    more = pd.DataFrame({"ripe": [2] * 10 + [4] * 10, "ripe_picked": [1] * 20})
+    assert trials.picked_share(more)[0] == pytest.approx(100 * 20 / 60)  # all fruits together, not the mean of 50 and 25
+
+
+@pytest.mark.parametrize("picked, value", [
+    ([2] * 30, 100.0), ([1] + [2] * 29, 100 * 59 / 60), ([1, 1] + [0] * 28, 100 * 2 / 60)])
+def test_without_enough_different_trials_there_is_no_interval(picked, value):
+    found = trials.fruit_share(picked, [2] * 30)  # "100 to 100" would claim that it never misses
+    assert found[0] == pytest.approx(value) and np.isnan(found[1:]).all()
+    assert np.isfinite(trials.fruit_share([1] * 3 + [2] * 27, [2] * 30)).all()
+
+
+def test_a_part_of_the_final_test_is_not_put_beside_a_full_one(one_run):
+    run = Run(one_run).load()
+    percent, solved = "ripe fruits picked (%), all numbers of fruits", "1 ripe fruit: trials solved"
+    full = tables.final_test_rows([run])
+    assert full[percent].numbers == pytest.approx([100 * run.final["rows"].ripe_picked.sum() / 1800])  # 180 x (1 + 2 + 3 + 4)
+    of = lambda rows, **plan: tables.final_test_rows([SimpleNamespace(final=dict(  # noqa: E731
+        settings={**run.final["settings"], **plan}, rows=rows))])[percent].text
+    rows = run.final["rows"]
+    assert of(rows[:700]) == tables.NOT_FINISHED  # stopped in the last combination
+    assert of(rows.assign(ripe_picked=[1, 1] + [0] * 718)) == "0.1 (2 of 1800 fruits)"
+    more = pd.concat([rows, rows[rows.unripe == 5].assign(unripe=6, ripe_picked=0)])
+    assert of(more, unripe=[0, 1, 2, 3, 4, 5, 6]) == full[percent].text  # only 0 to 5, like every other run
+    keep_ripe(one_run / "evaluations" / run.final["folder"], 1)
+    part = tables.final_test_rows([Run(one_run).load()])
+    assert part[solved] == full[solved] and part["2 ripe fruits: trials solved"].text == tables.NO_TEST
+    assert {part[row].text for row in part if "all numbers" in row or row == "trials with an unripe pick"} == {tables.NOT_FULL}
+
+
+@pytest.mark.parametrize("ripe, panels", [((1,), 0), ((4,), 1), ((1, 2), 1), ((1, 2, 3, 4), 2)])
+def test_the_right_column_of_the_final_test(one_run, tmp_path, monkeypatch, ripe, panels):
+    monkeypatch.setattr(style, "DPI", 40)
+    (one_run / runs.SIM_MARKER).unlink()  # only real runs get a captions.txt
+    test = keep_ripe(next((one_run / "evaluations").glob("*_final_test_*")), *ripe)
+    assert len(trials.right_titles(list(ripe), [0, 1, 2, 3, 4, 5])) == panels and len(trials.right_titles([1, 2, 3], [0])) == 1
+    axes, real = [], trials.final_axes
+    monkeypatch.setattr(trials, "final_axes", lambda *a: axes.append(real(*a)) or axes[-1])
+    assert make_plots.main(["--runs", str(one_run.parent), "--out", str(tmp_path), "--final-test", one_run.name]) == 0
+    assert [(ax.get_title(loc="left"), ax.get_ylim()) for ax in axes[0][1]] == [
+        ("Ripe fruits picked (%)", (0, 103)), ("Trials with an unripe pick (%)", (0, 103))][:panels]
+    drawn = json.loads((tmp_path / "final_test" / "numbers.json").read_text(encoding="utf-8"))["plot13_compared"]
+    rows, name = pd.read_csv(test / "trials.csv"), "ripe_fruits_picked_percent"
+    assert [k in drawn for k in (name, "trials_with_an_unripe_pick_percent")] == [panels > 0, panels > 1]
+    if panels:
+        for n, g in rows.groupby("ripe"):
+            assert drawn[name]["run_1"][f"{n} ripe"] == pytest.approx(trials.picked_share(g), abs=1e-4)  # value and interval
+    note = notes_of(tmp_path / "final_test").replace("\n", " ")
+    assert ("in % of all ripe fruits" in note, "below in % of the trials with unripe fruits" in note) == (panels > 0, panels > 1)
+
+
+def test_the_note_names_a_run_that_played_only_a_part_of_the_final_test(one_run):
+    full = Run(one_run).load()
+    keep_ripe(one_run / "evaluations" / full.final["folder"], 1)
+    part = Run(one_run).load()
+    note = lambda *two: trials.final_note(  # noqa: E731
+        [style.Curve(name, run, "", "", name) for name, run in zip("AB", two)], True, 2).replace("\n", " ")
+    assert "Only a part of this test was played: B." in note(full, part)
+    assert not any("Only a part" in note(run, run) for run in (full, part))  # then the panels show what was played
+
+
+@pytest.mark.parametrize("ripe, picked, said", [(1, 0, False), (3, 0, True), (3, 3, True)])
+def test_the_note_of_a_percentage_without_an_interval(one_run, tmp_path, monkeypatch, ripe, picked, said):
+    monkeypatch.setattr(style, "DPI", 40)
+    (one_run / runs.SIM_MARKER).unlink()
+    path = next((one_run / "evaluations").glob("*_final_test_*")) / "trials.csv"
+    rows = pd.read_csv(path)
+    rows.loc[rows.ripe == ripe, ["success", "success_clean"]] = int(picked == ripe)  # 1 ripe fruit: Wilson interval
+    rows.loc[rows.ripe == ripe, "ripe_picked"] = picked
+    rows[:630].to_csv(path, index=False)  # stopped with 4 ripe fruits: no point for them in the right column
+    assert make_plots.main(["--runs", str(one_run.parent), "--out", str(tmp_path), "--final-test", one_run.name]) == 0
+    assert ("no interval with fewer than 3 trials" in notes_of(tmp_path / "final_test").replace("\n", " ")) == said
+    drawn = json.loads((tmp_path / "final_test" / "numbers.json").read_text(encoding="utf-8"))["plot13_compared"]
+    assert list(drawn["ripe_fruits_picked_percent"]["run_1"]) == ["1 ripe", "2 ripe", "3 ripe"]
+    run = Run(one_run).load()  # Plots 5 and 12
+    for few in ([1, 1] + [0] * 28, run.test["present"]):  # hardly a pick, and every fruit picked
+        run.test["picked"] = few
+        assert "No interval with fewer than 3 trials" in trials.bar_note([style.Curve("shared", run, "", "", "shared")], False)
 
 
 def test_the_gap_between_two_runs_is_taken_scene_by_scene():
@@ -433,6 +563,9 @@ def test_all_figures_of_random_scenes(random_runs, tmp_path, monkeypatch, capsys
     test = pd.read_csv(next(run.glob("evaluations/*/episodes.csv")))
     cell = numbers["table1"]["rows"]["Test in training scenes"]["ripe picks per trial"]["shared"]
     assert cell["values"] == pytest.approx([test.ripe_fruits_picked.mean()], abs=1e-4)
+    training = next(v for k, v in numbers["table1"]["rows"].items() if k.startswith("Training, last block"))
+    assert training["ripe fruits picked (%)"]["shared"]["values"] == pytest.approx(  # the last point of Plot 1
+        [100 * sums.ripe_picked.iloc[-1] / sums.ripe.iloc[-1]], abs=1e-4)
     out = capsys.readouterr().out
     assert "Open first" in out and "FAILED" not in out
 
@@ -468,10 +601,12 @@ def test_all_figures_of_the_fixed_scene_from_runs_that_count_as_real(fixed_runs,
     larger = next(rows for group, rows in table2.items() if group.startswith("Factor of the larger"))["value function"]
     assert larger["variant_1"]["text"].endswith("steady") and " to " in larger["equal"]["text"]  # the repeated run too
     assert {"cumulative reward (median)", "ripe picks per episode"} <= set(table2["Training, last block (200K-300K)"])
+    assert "ripe fruits picked (%)" not in table2["Training, last block (200K-300K)"]  # fixed scene: picks of 4
     assert "Factor" not in (folder / "thesis" / "table2.tex").read_text(encoding="utf-8")
     assert "Factor" in (folder / "thesis" / "table2_factors.tex").read_text(encoding="utf-8")
     tex = (folder / "thesis" / "table1.tex").read_text(encoding="utf-8")
     assert "tabular" in tex and all(run.name in tex for run in real.iterdir() if run.name.endswith("shared"))
+    assert "% [x to y] = 95% interval" in tex  # here only the final test has intervals
     assert "Plot 18" in capsys.readouterr().out  # it needs random scenes
 
 
@@ -493,6 +628,53 @@ def test_the_notes_of_random_scenes(random_runs, tmp_path, monkeypatch):
             assert not [w for w in FORBIDDEN if w in note.lower().replace("\n", " ")], (name, note)
 
 
+@pytest.mark.parametrize("steps, expected", [
+    (300_000, "0 100K 200K 300K"), (1_000_000, "0 200K 400K 600K 800K 1M"), (2_000_000, "0 0.5M 1M 1.5M 2M"),
+    (3_000_000, "0 0.5M 1M 1.5M 2M 2.5M 3M"), (5_000_000, "0 1M 2M 3M 4M 5M")])
+def test_the_names_under_the_step_axis_do_not_touch(steps, expected):
+    """A run of 5,000,000 steps had 11 names, which ran into each other in the small panels."""
+    from student_rl.plotting.one_run import PANEL_W                       # the panels of the page for one run, in inches
+
+    ticks, texts = style.step_ticks(steps)
+    assert " ".join(texts) == expected
+    space = np.diff(ticks) / steps * PANEL_W
+    width = np.array([style.word_width(text) for text in texts])
+    assert (space > (width[1:] + width[:-1]) / 2 + 0.03).all()
+
+
+@pytest.mark.parametrize("steps, shift", [(1_000_000, 9_000), (2_000_000, 18_000), (5_000_000, 100_000 / 3)])
+def test_every_marker_stands_beside_its_own_perturbation(steps, shift):
+    """In a run of 5,000,000 steps the two variants were drawn beside the wrong perturbation (Plots 7 and 8)."""
+    own = np.arange(100_000, steps, 100_000)
+    run = SimpleNamespace(steps=steps, block_size=100_000, alpha=(own, np.full(len(own), 0.5)),
+                          jumps={"actor": pd.DataFrame({0.0: np.ones(len(own))}, index=own)})
+    ctx = SimpleNamespace(log=lambda *args: None, remarks=[])
+    for key, sign in (("variant_1", -1), ("shared", 0), ("variant_2", 1)):
+        c = style.Curve(key, run, "k", "o", key)
+        assert style.side(c) == pytest.approx(sign * shift)
+        fig, (above, below) = style.plt.subplots(2)
+        signals.alpha_panel(ctx, above, [c])
+        dormancy.right_after(ctx, below, c, 0, "actor", list(own[-2:]))
+        for ax in (above, below):
+            x = ax.lines[0].get_xdata()
+            assert (np.sign(x - own) == sign).all() and (np.rint(x / 100_000) * 100_000 == own).all()
+        assert [ax.lines[0].get_markersize() for ax in (above, below)] == [style.mark_size(c, 0, s) for s in (4.2, 3.8)]
+        style.plt.close(fig)
+
+
+@pytest.mark.parametrize("blocks, sizes", [(20, [5.2, 4.5, 3.3]), (30, [5.2, 4.5, 3.3]), (50, [5.0, 3.4, 2.0])])
+def test_equal_lines_stay_visible_also_with_many_blocks(blocks, sizes):
+    """The line on top gets the smallest markers. With 50 blocks it needs smaller ones, or it covers the lines below it."""
+    fig, ax = style.plt.subplots()
+    s = Series(np.zeros(blocks), np.ones(blocks), np.ones(blocks, bool))
+    for rank in (2, 1, 0):
+        style.draw_series(SimpleNamespace(hollow=False), ax, np.arange(blocks), s, "k", "o", rank)
+    assert [line.get_markersize() for line in ax.lines] == sizes
+    style.plt.close(fig)
+    c = style.Curve("", SimpleNamespace(steps=blocks * 100_000, block_size=100_000), "", "", "")          # without a line
+    assert [style.mark_size(c, rank, 4.2) for rank in (2, 1, 0)] == ([5.0, 3.4, 2.6] if blocks > 30 else [4.2] * 3)
+
+
 def test_an_interrupted_call_leaves_a_list_of_its_files(tmp_path):
     ctx = SimpleNamespace(out=tmp_path / "seed17", written=[])
 
@@ -507,7 +689,7 @@ def test_an_interrupted_call_leaves_a_list_of_its_files(tmp_path):
     make_plots.clear(ctx.out)
 
 
-def test_which_tests_are_still_to_do(random_runs, tmp_path):
+def test_which_tests_are_still_to_do(random_runs, tmp_path, monkeypatch, capsys):
     folder = Path(shutil.copytree(random_runs, tmp_path / "runs"))
     for marker in folder.glob(f"*/{runs.SIM_MARKER}"):
         marker.unlink()
@@ -516,16 +698,73 @@ def test_which_tests_are_still_to_do(random_runs, tmp_path):
     trials_csv.write_text("".join(trials_csv.read_text().splitlines(keepends=True)[:400]))  # stopped after 399 trials
     none = next(p for p in folder.iterdir() if p.name.endswith("seed18_separate"))
     shutil.rmtree(none / "evaluations")
+    young = next(p for p in folder.iterdir() if p.name.endswith("target0.3"))  # still training: nothing to test yet
+    (young / "train.csv").write_text("".join((young / "train.csv").read_text().splitlines(keepends=True)[:101]))
+    shutil.rmtree(young / "evaluations")
     found = Found(arguments(folder))
     for run in found.all():
         run.load()
-    short, final = make_plots.tests_to_do(found).values()
+    todo = make_plots.tests_to_do(found)
+    short, final = todo.values()
     assert len(short) == 1 and none.name in short[0] and "--episodes 30 --seed 110000" in short[0]
-    assert len(final) == 2 and any(f"--resume fruit-gym/student_rl/runs/{part.name}/evaluations/" in c for c in final)
-    assert any(f"--run fruit-gym/student_rl/runs/{none.name} " in c for c in final)
+    assert len(final) == 2 and any(f"--resume {part.as_posix()}/evaluations/" in c for c in final)
+    assert any(f"--run {none.as_posix()} " in c for c in final)
+    assert make_plots.one_line(todo, "--seed 17") == "; ".join(
+        [*short, *final, "python fruit-gym/student_rl/plotting/make_plots.py --seed 17"])
+    assert make_plots.one_line({"a": [], "b": []}) == ""
+    assert make_plots.parse_args(["--shared", "a b", "c"]).typed == '--shared "a b" c'
+    monkeypatch.setattr(make_plots, "experiments", lambda *a: [])  # only what the program prints
+    monkeypatch.setattr(make_plots, "background", lambda *a: SimpleNamespace(ctx=SimpleNamespace(written=[]), failed=[]))
+    monkeypatch.setattr(sys, "argv", ["make_plots.py", "--runs", str(folder), "--out", str(tmp_path / "plots")])
+    assert make_plots.main() == 0
+    assert capsys.readouterr().out.splitlines()[-1].strip() == make_plots.one_line(todo, " ".join(sys.argv[1:]))
 
 
-@pytest.mark.parametrize("episodes", [1, 7, 90])
+def test_the_printed_commands_find_the_run_folder(one_run):
+    """They are started in f_2. A tag with a space gives a folder with a space, and --runs another folder."""
+    assert runs.START_FOLDER == ROOT.parent
+    inside = ROOT / "student_rl" / "runs" / "20270104_seed17"
+    assert runs.in_command(inside) == "fruit-gym/student_rl/runs/20270104_seed17"
+    for name in ("tau 0.1", "tau(0.1)", "a&b", "a;b"):  # each of them would break a line of PowerShell
+        assert runs.in_command(inside.with_name(name)) == f'"fruit-gym/student_rl/runs/{name}"'
+    assert [runs.quoted(t) for t in ("--seed", "17", r"C:\runs\a-b_c.d")] == ["--seed", "17", r"C:\runs\a-b_c.d"]
+    folder = one_run.rename(one_run.with_name("a run with tau 0.1")).as_posix()  # not in f_2: the whole path
+    run = Run(Path(folder)).load()
+    assert f'--run "{folder}" --checkpoint "{folder}/checkpoint.pt" ' in run.test_command
+    run.final_tests[0]["played"] = 1
+    assert f' --resume "{folder}/evaluations/{run.final["folder"]}" --no-show' in make_plots.final_command(run)
+    run.final_tests = []
+    assert make_plots.final_command(run) == f'python fruit-gym/student_rl/final_test.py --run "{folder}" --no-show'
+
+
+def test_a_part_of_the_final_test_does_not_hide_the_rest(one_run):
+    run_of = lambda: Run(one_run).load()  # noqa: E731
+    folder, start = one_run.as_posix(), "python fruit-gym/student_rl/final_test.py"
+    full = next((one_run / "evaluations").glob("*_final_test_*"))
+    whole = shutil.copytree(full, one_run.parent.parent / "whole")
+    assert make_plots.final_command(run_of()) == ""
+    part = keep_ripe(Path(shutil.copytree(full, full.with_name("20991231_235959_final_test_checkpoint"))), 1)
+    assert make_plots.final_command(run_of()) == ""  # both finished
+    lines = (full / "trials.csv").read_text().splitlines(keepends=True)
+    second = shutil.copytree(full, full.with_name("20991231_000000_final_test_checkpoint"))
+    (second / "trials.csv").write_text("".join(lines[:201]))
+    assert make_plots.final_command(run_of()) == ""  # a second full test that was stopped does not matter
+    (full / "trials.csv").write_text("".join(lines[:501]))  # the full test was stopped after 500 trials: go on with it
+    assert make_plots.final_command(run_of()) == f"{start} --resume {folder}/evaluations/{full.name} --no-show"
+    assert run_of().final["folder"] == full.name and run_of().final["state"] == "500 of 720 trials"  # it has more than the part
+    shutil.rmtree(second)
+    best = shutil.copytree(whole, full.with_name("20991230_000000_final_test_best"))
+    change_json(best / "settings.json", checkpoint="runs/x/best.pt")  # not the last checkpoint: it never counts
+    shutil.rmtree(full)  # only the part with 1 ripe fruit
+    assert run_of().final["folder"] == part.name and not run_of().final["state"]
+    assert make_plots.final_command(run_of()) == f"{start} --run {folder} --no-show"
+    shutil.copytree(whole, full)
+    assert make_plots.final_command(run_of()) == ""
+    change_json(one_run / "config.json", num_train_frames=2 * STEPS)  # the training went on: the test is of an old checkpoint
+    assert make_plots.final_command(run_of()) == f"{start} --run {folder} --no-show"
+
+
+@pytest.mark.parametrize("episodes", [1, 7, 90, 125])
 def test_one_page_for_a_run_that_is_still_training(one_run, tmp_path, monkeypatch, capsys, episodes):
     monkeypatch.setattr(style, "DPI", 40)
     train = pd.read_csv(one_run / "train.csv").iloc[:episodes]
@@ -539,7 +778,25 @@ def test_one_page_for_a_run_that_is_still_training(one_run, tmp_path, monkeypatc
     shutil.rmtree(one_run / "evaluations")
     assert make_plots.main(["--runs", str(one_run.parent), "--out", str(tmp_path / "plots"), "--run", one_run.name]) == 0
     assert [p.name for p in (tmp_path / "plots" / "one_run").glob("*.png")] == [f"one_run_{one_run.name}.png"]
-    assert ("no network update yet" in capsys.readouterr().out) == (episodes == 1)
+    printed = capsys.readouterr().out
+    assert ("no network update yet" in printed) == (episodes == 1)
+    scenes = pd.read_csv(one_run / "scenes.csv").query("split == 'eval'")
+    if len(scenes):  # the last evaluation, in % of the ripe fruits of its scenes
+        last = scenes[scenes.frame == scenes.frame.max()]
+        percent = 100 * last.ripe_picked.sum() / last.ripe.sum()
+        assert f"ripe picks per episode {last.ripe_picked.mean():g} ({percent:.1f}% of the ripe fruits)" in printed
+        now = pd.read_csv(one_run / "scenes.csv").query("split == 'train'").tail(100)
+        assert f" episodes ({100 * now.ripe_picked.sum() / now.ripe.sum():.1f}% of the ripe fruits); unripe" in printed
+        run = Run(one_run).load()
+        run.scenes = run.scenes[run.scenes.split == "train"]  # eval.csv is written a moment before scenes.csv
+        assert "nan" not in " ".join(make_plots.progress(run))
+
+
+def test_one_page_for_a_run_in_the_fixed_scene(fixed_runs, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(style, "DPI", 40)
+    assert make_plots.main(["--runs", str(fixed_runs), "--out", str(tmp_path), "--run", "seed17_separate"]) == 0
+    printed = capsys.readouterr().out  # picks per episode (of 4), no %
+    assert "ripe picks per episode " in printed and "of the ripe fruits" not in printed
 
 
 def test_final_tests_of_runs_from_different_scenes_side_by_side(random_runs, fixed_runs, tmp_path, monkeypatch):

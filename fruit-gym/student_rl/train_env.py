@@ -56,7 +56,8 @@ SCENES: dict[str, dict | None] = {
 }
 
 
-# "x02_bush_natural": the fixed scene is x02_bush; the random scenes have 5 backgrounds instead of 21.
+# "x02_bush_natural": the fixed scene is x02_bush; the random scenes have 5 backgrounds instead of 21 (one for
+# each of the five evaluation scenes), and no plant hangs at the arm at its start.
 SCENES["x02_bush_natural"] = SCENES["x02_bush"]
 
 # The random scenes (randomize_domain True) that belong to a scene: their settings file in

@@ -5,6 +5,8 @@
 # Different from x02_bush_random.yaml, the scenes of the run started on 2026-12-23 at 06:33:
 #   - 5 backgrounds instead of 21: field_2, field_3, field_5, forest and park (block `skybox`)
 #   - the normal look has the background field_2 instead of campus (block `look`)
+#   - each of the five evaluation scenes has another one of the 5 backgrounds (look.background_by_seed)
+#   - a scene is also drawn again when a fruit plant hangs at the arm at its start (ripe_in_reach.arm_gap)
 # Different from multi_strawb.yaml, the first random scenes:
 #   - the plants keep the depth spread of x02_bush: 2 cm instead of 6 cm
 #   - no leaf covers or touches a strawberry (block `leaves_off_fruit`, new)
@@ -26,6 +28,9 @@ domain_randomization:
   # the light and the table of the stage-1 scene (tests/test_stage2_scenes.py compares the numbers with
   # it) and, of the 5 backgrounds, the one that looks most like that scene's (campus).
   look:
+    # Without a wish for a background (evaluations and tests; the training always has one) the scene of
+    # seed s shows number s % 5 of the list below: five seeds in a row show each background once.
+    background_by_seed: true
     normal:
       background: field_2.png
       light:
@@ -154,8 +159,10 @@ domain_randomization:
   leaves_off_fruit:
     enabled: true
 
-  # The scene is drawn again when a ripe stem hangs where the gripper may not go, or (in_view) when no
-  # ripe berry is in the picture of a wrist camera at the arm's start (randomisers/reach.py).
+  # The scene is drawn again when a ripe stem hangs where the gripper may not go, when (in_view) no ripe
+  # berry is in the picture of a wrist camera at the arm's start, or when a fruit plant is nearer to the
+  # arm than arm_gap there (in metres; the leaf plants keep the same gap). See randomisers/reach.py.
   ripe_in_reach:
     enabled: true
     in_view: true
+    arm_gap: 0.03

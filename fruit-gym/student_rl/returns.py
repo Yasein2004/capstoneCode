@@ -1,4 +1,5 @@
-"""The per-step reward that every logged and displayed episode reward in this project adds up.
+"""The per-step reward that every logged and displayed episode reward in this project adds up, and the
+percentage of ripe fruit picked (picked_percent).
 
 Convention (DrQ-v2, Yarats et al. 2021, Sec. 4.1 and its train.py; DrM, Xu et al. 2024, and its own
 DrM/train_dmc.py and train_mw.py): the episode reward is the undiscounted sum of the environment's
@@ -33,6 +34,7 @@ counts as 0.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 # A version token, written into the trainer's evaluation protocol, best.json and summaries, so a
@@ -43,3 +45,12 @@ EPISODE_REWARD_DEFINITION = "task_reward_sum_v1"
 def task_reward(reward: float, info: Mapping) -> float:
     """One step's environment reward without its potential-based shaping (info["shaping"])."""
     return float(reward) - float(info.get("shaping", 0.0))
+
+
+def picked_percent(picked: float, present: float) -> float:
+    """Ripe fruit picked in % of the ripe fruit that the scenes had at their start; nan without any. For several
+    scenes, give the sums over all of them: the mean of the scenes' own percentages is another number.
+
+    It stands beside the success, which asks for every ripe fruit of a scene. Harvesting papers call it harvest
+    success (Bac et al. 2014, J. Field Robotics 31(6), 888-911)."""
+    return 100.0 * picked / present if present else math.nan

@@ -118,7 +118,7 @@ class PoseRandomiser(Randomiser):
         self.options = () if self.places_centre is None else ("places",)
         self.places = 1.0
 
-    def begin_episode(self, options: dict) -> None:
+    def begin_episode(self, options: dict, seed: int | None = None) -> None:
         self.places = float(options.get("places", 1.0))
         if not 0.0 <= self.places <= 1.0:
             raise ValueError(f"places must be 0 to 1, got {self.places}")

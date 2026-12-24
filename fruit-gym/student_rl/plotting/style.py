@@ -45,6 +45,13 @@ plt.rcParams.update({
 Curve = namedtuple("Curve", "key run color marker label")
 
 
+def side(c: Curve, times: float = 1.0) -> float:
+    """How far a curve is drawn to the side, in steps (SIDE). At most a third of a block: in a long run, too, every marker
+    must stand beside its own block or perturbation."""
+    most = c.run.block_size / 3
+    return float(np.clip(times * SIDE.get(c.key, 0) * c.run.steps, -most, most))
+
+
 class Page:
     """One figure. All positions are in inches from the top left corner; the first 0.2 inches are for the banner of simulated
     data and are cut off when there is none."""
@@ -161,7 +168,8 @@ def blocks_text(run: Run, first: int, last: int | None = None) -> str:
 
 # ------------------------------------------------------------------------------------------------------ axes
 def step_ticks(total: int) -> tuple[list[int], list[str]]:
-    unit = 500_000 if total > 1_000_000 else 200_000 if total > 500_000 else 100_000 if total > 250_000 else 50_000
+    unit = (1_000_000 if total > 3_000_000 else 500_000 if total > 1_000_000 else 200_000 if total > 500_000 else
+            100_000 if total > 250_000 else 50_000)                # at most 7 names up to 6,500,000 steps; more could touch
     ticks = list(range(0, total + 1, unit))
     if total - ticks[-1] >= 0.6 * unit:
         ticks.append(total)
@@ -232,6 +240,12 @@ def keys(curves) -> list:
     return [key_line(c) for c in curves if c.label != "_"] + [band_key()] * isinstance(curves[0].run, Seeds)
 
 
+def mark_size(c: Curve, rank: int, size: float) -> float:
+    """Size of the markers of a curve without a line, one per perturbation. In a run of more than 30 blocks they lie close
+    together: the curve on top (rank 0) gets the smallest ones, so that equal values stay visible."""
+    return size if c.run.steps <= 30 * c.run.block_size else (2.6, 3.4, 5.0)[min(rank, 2)]
+
+
 def draw_series(page: Page, ax, x, s: Series, color, marker, rank: int = 0, limits=(-np.inf, np.inf)) -> None:
     """One line with one point per block. rank 0 lies on top; lines below it get slightly larger markers, so that equal
     values stay visible. A block that is not finished gets a hollow marker. Several seeds: the line is their mean, the band
@@ -241,9 +255,10 @@ def draw_series(page: Page, ax, x, s: Series, color, marker, rank: int = 0, limi
         ax.fill_between(x, np.clip(s.value - s.sd, *limits), np.clip(s.value + s.sd, *limits), color=color, alpha=0.17, lw=0,
                         zorder=1.7)
     size = (3.3, 4.5, 5.2)[min(rank, 2)]
+    dots = (2.0, 3.4, 5.0)[min(rank, 2)] if len(x) > 30 else size              # many blocks: less room for each marker
     kw = dict(color=color, lw=(1.5 if marker else 1.1), zorder=z, clip_on=False, solid_capstyle="round",
               solid_joinstyle="round")
-    ax.plot(x, s.value, marker=marker or None, ms=size, mec="white", mew=0.4, **kw)
+    ax.plot(x, s.value, marker=marker or None, ms=dots, mec="white", mew=0.4, **kw)
     open_ = np.isfinite(s.value) & ~s.finished
     if open_.any():
         page.hollow = True

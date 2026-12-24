@@ -15,8 +15,8 @@ from .context import TAU_NOTE, episodes_text, harder_text, runs_only, scenes_and
 from .learning import full_difficulty_line, picks_panels
 from .roles import OLD_RUN
 from .runs import FIXED_RIPE, OTHER_TAUS, NotDrawable, Run
-from .style import (DASH, GRID, INK, INK2, SIDE, STYLE, TAU_COLOR, VARIANT_STYLE, Curve, blocks_text, draw_series, key_line,
-                    nice_ticks, note_lines, page_for, spread, step_axis, steps_text, write_free, y_axis)
+from .style import (DASH, GRID, INK, INK2, STYLE, TAU_COLOR, VARIANT_STYLE, Curve, blocks_text, draw_series, key_line,
+                    mark_size, nice_ticks, note_lines, page_for, side, spread, step_axis, steps_text, write_free, y_axis)
 
 RATIO = (0.0, 1.0)                           # the possible values of β, σ and α
 FIFTHS = np.arange(0, 1.01, 0.2).round(1)    # their ticks
@@ -137,8 +137,8 @@ def alpha_panel(ctx, ax, curves) -> None:
             ctx.remarks.append(f"Plot 7: no alpha for {c.run.name} (no events.csv)")
             continue
         steps, alpha = c.run.alpha
-        ax.plot(steps + 1.45 * SIDE.get(c.key, 0) * c.run.steps, alpha, ls="", marker=c.marker, ms=4.2, color=c.color,
-                mec="white", mew=0.4, zorder=5 - 0.5 * i)
+        ax.plot(steps + side(c, 1.45), alpha, ls="", marker=c.marker, ms=mark_size(c, i, 4.2), color=c.color, mec="white",
+                mew=0.4, zorder=5 - 0.5 * i)
         ctx.log("plot07", "alpha", c.key, {"step": steps, "alpha": alpha, "mean": alpha.mean() if len(alpha) else None})
     y_axis(ax, FIFTHS, top=1.02)
 

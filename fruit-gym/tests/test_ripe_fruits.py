@@ -20,9 +20,9 @@ from student_rl.train_env import TrainEnvConfig, make_train_env  # noqa: E402
 BERRIES = 20  # in the stage-1 scenes
 
 
-def _env(ripe=None, green=None, *, wrap=True, reward_mode="potential_v3pro", **kwargs):
+def _env(ripe=None, green=None, *, wrap=True, reward_mode="potential_v3pro", scene="x02_bush", **kwargs):
     env = make_train_env(TrainEnvConfig(seed=17, episode_limit=20, reward_mode=reward_mode,
-                                        scene="x02_bush", **kwargs))
+                                        scene=scene, **kwargs))
     return RandomFruits(env, ripe, green) if wrap else env
 
 
@@ -147,7 +147,7 @@ def test_a_scene_with_a_ripe_fruit_out_of_reach_after_settling_is_drawn_again(mo
 
 @pytest.mark.parametrize("ripe, green", [(5, 12), (1, 0), (2, 5)])
 def test_randomised_scenes_get_enough_plants(ripe, green):
-    env = _env(ripe, green, randomize_domain=True)
+    env = _env(ripe, green, randomize_domain=True, scene="x02_bush_natural")
     try:
         for seed in (3, 4):
             env.reset(seed=seed)
@@ -180,7 +180,10 @@ def test_evaluate_record_draws_a_new_seed_and_reports_it(tmp_path, capsys):
     assert all(len(r["ripe_fruit_ids"].split()) == 2 for r in rows)
     assert {r["background"] for r in rows} == {"campus.png"}  # the light, the sky and the table of the stage-1 scene
     assert (summary["ripe_fruits"], summary["green_fruits"]) == (2, 3)
-    assert f"add --seed {seed} for the same scenes" in capsys.readouterr().out
+    assert (summary["ripe_fruits_at_start"], summary["ripe_fruits_picked_percent"]) == (4, 0.0)  # of both episodes
+    printed = capsys.readouterr().out
+    assert f"add --seed {seed} for the same scenes" in printed
+    assert "ripe fruits picked: 0 of 4 (0.0%) | every ripe fruit picked: 0 of 2 episodes | unripe picks: 0" in printed
     assert summary["command"][-2:] == ["--seed", str(seed)]
 
     again, summary = _evaluate(tmp_path, "b", "--ripe-fruits", "2", "--green-fruits", "3", "--seed", str(seed))

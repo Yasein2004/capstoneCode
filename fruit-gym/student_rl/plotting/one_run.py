@@ -247,7 +247,8 @@ def progress(run: Run) -> list[str]:
              f"unripe picks: {int(last.unripe.sum())}"]
     if len(run.eval):
         e = run.eval.iloc[-1]
-        lines.append(f"evaluations: {len(run.eval)}; the last one (step {int(e.step):,}): ripe picks per episode {e.ripe:g}")
+        lines.append(f"evaluations: {len(run.eval)}; the last one (step {int(e.step):,}): ripe picks per episode {e.ripe:g}"
+                     + share_of_last(run, "eval"))
     else:
         first = run.period["eval"] - int(run.cfg.get("eval_offset_frames", 0))
         lines.append(f"evaluations: none yet, the first one is at step {first:,}")
@@ -262,12 +263,14 @@ def progress(run: Run) -> list[str]:
     return lines + stop_rule(run) + [f"note: {n}" for n in run.notes]          # e.g. why no dormancy is measured any more
 
 
-def share_of_last(run: Run) -> str:
-    """Random scenes: the ripe picks of the last episodes as % of the ripe fruits in their scenes."""
+def share_of_last(run: Run, split: str = "train") -> str:
+    """Random scenes: the ripe picks of the last training episodes, or of the last evaluation (split "eval"), as % of the
+    ripe fruits in their scenes."""
     if not has_scenes(run):
         return ""
-    d = run.scenes[run.scenes.split == "train"].tail(STOP_EPISODES)
-    return f" ({100 * d.ripe_picked.sum() / d.ripe.sum():.1f}% of the ripe fruits)"
+    d = run.scenes[run.scenes.split == split]
+    d = d[d.step == run.eval.step.iloc[-1]] if split == "eval" else d.tail(STOP_EPISODES)
+    return f" ({100 * d.ripe_picked.sum() / d.ripe.sum():.1f}% of the ripe fruits)" if d.ripe.sum() else ""
 
 
 def stop_rule(run: Run) -> list[str]:

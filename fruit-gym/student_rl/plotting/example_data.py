@@ -38,7 +38,7 @@ KEY, FAKE_SHA = 20270104, "0" * 64           # the first number of every random 
 CAMERAS = ["wrist1", "wrist2"]
 SCENE_FILE = Path(__file__).resolve().parents[2] / "fruit_gym" / "configs" / "x02_bush_natural.yaml"
 STEPS = 2_000_000
-EASY_START = dict(first_places=0.2, places_episodes=400, first_looks=1, more_looks=0.5)    # the trainer's (Config)
+EASY_START = dict(first_places=0.2, places_episodes=400, first_looks=1, more_looks=0.5)    # 75 percent of 2,000,000 steps
 FIRST, LIMIT, BLOCK = 4_000, 2_000, 100_000  # step of the first update, longest episode, steps between two perturbations
 GRID, REF = (0.01, 0.025, 0.05, 0.1), 0.025  # the measuring thresholds of the log, and the common one
 AROUND = {("actor", "all"), ("critic", "q1_path"), ("value", "all")}         # the parts kept around a perturbation
@@ -64,8 +64,8 @@ BACKGROUNDS = {"field_2.png": 1.08, "field_3.png": 1.0, "field_5.png": 1.05, "fo
 PICKING = {"normal look": (0.07, 0.58), "random look": (0.17, 0.48), "eval": (0.27, 0.37)}
 FACTS = ("background", "fruit_plants", "berries", "ripe", "leaf_plants", "leaf_move_cm", "attempts")
 EVALUATION = {100_000 + i: dict(zip(FACTS, row)) for i, row in enumerate((   # the five real evaluation scenes
-    ("field_5.png", 10, 25, 9, 5, 11.4, 3), ("park.png", 10, 21, 5, 4, 3.9, 4), ("field_5.png", 10, 23, 8, 5, 7.7, 1),
-    ("field_2.png", 8, 25, 10, 7, 8.7, 1), ("field_3.png", 8, 11, 4, 6, 6.2, 6)))}
+    ("field_2.png", 11, 31, 12, 5, 13.1, 7), ("field_3.png", 10, 21, 5, 4, 3.9, 4), ("field_5.png", 10, 23, 8, 5, 7.7, 1),
+    ("forest.png", 8, 25, 10, 7, 8.7, 1), ("park.png", 8, 11, 4, 6, 6.2, 6)))}
 FIXED_SCENE = {"background": "campus.png", "berries": 20, "ripe": 4}
 
 

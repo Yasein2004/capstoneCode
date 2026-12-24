@@ -8,6 +8,7 @@ Runs with other scenes are never put together. Runs with equal settings and othe
 """
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path, PureWindowsPath
 
@@ -98,11 +99,11 @@ def steps_done(run: Run) -> int:
     return int(step.max()) if len(step) else 0
 
 
-def first_episode(run: Run) -> str:
-    """The first row of train.csv. It has measured times in it, so only a copy of a run folder has the same one."""
-    with (run.path / "train.csv").open(encoding="utf-8") as f:
-        f.readline()
-        return f.readline()
+def first_episode(run: Run) -> tuple:
+    """The first row of train.csv. It has measured times in it, so only a copy of a run folder has the same one. Without its
+    empty cells: a run that is resumed with a newer version gets the new columns, empty in its old rows."""
+    with (run.path / "train.csv").open(encoding="utf-8", newline="") as f:
+        return tuple(sorted((k, v) for k, v in next(csv.DictReader(f), {}).items() if k and v))
 
 
 class Found:

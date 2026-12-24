@@ -310,11 +310,12 @@ def build_randomisers(cfg: Mapping, *, xml_dir: Path | str = "") -> List[Randomi
 
     # ---------------- background, light, table and plant colours together ----
     if look is not rand:
-        rand.append(LookRandomiser(look, dr["look"]["normal"]))
+        rand.append(LookRandomiser(look, dr["look"]["normal"], dr["look"].get("background_by_seed", False)))
 
     # ---------------- checks once the plants hang still, in this order ------
     if dr.get("ripe_in_reach", {}).get("enabled", False):
-        rand.append(RipeInReach(in_view=dr["ripe_in_reach"].get("in_view", False)))
+        rand.append(RipeInReach(in_view=dr["ripe_in_reach"].get("in_view", False),
+                                arm_gap=dr["ripe_in_reach"].get("arm_gap")))
     if dr.get("leaves_off_fruit", {}).get("enabled", False):
         rand.append(LeavesOffFruit())
 

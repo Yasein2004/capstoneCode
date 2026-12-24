@@ -42,10 +42,45 @@ def test_training_and_final_test_show_the_same_5_backgrounds():
         SkyboxRandomiser(SKYBOXES, ["park.png", "no_such.png"])
 
 
-def test_the_natural_scenes_differ_only_in_the_backgrounds():
+def test_the_five_evaluation_scenes_show_each_background_once(monkeypatch):
+    """The training chooses its backgrounds itself; without the rule the evaluation scenes had park twice, never forest."""
+    from fruit_gym.randomisers import look
+    from student_rl.train_fruitgym import Config
+
+    shown, others = [], []
+
+    class Other:  # stands for light, table and plant colours
+        def apply(self, *, rng, **_):
+            others.append(rng.random())
+
+    monkeypatch.setattr(look, "skybox_texture_id", lambda model: 0)
+    monkeypatch.setattr(look, "upload_skybox_texture", lambda model, ctx, *, tex_id, path: shown.append(path.name))
+    s = settings("x02_bush_natural.yaml")
+    five, first = s["skybox"]["images"], Config().eval_seed
+
+    def backgrounds(by_seed, *resets):
+        shown.clear(), others.clear()
+        r = look.LookRandomiser([SkyboxRandomiser(SKYBOXES, five), Other()], s["look"]["normal"], by_seed)
+        for seed, options in resets:
+            r.begin_episode(options, seed)
+            r.apply(spec=None, model=None, data=None, rng=np.random.default_rng(7 if seed is None else seed))
+        return shown[:], others[:]
+
+    evaluation = [(first + i, {}) for i in range(5)]
+    assert s["look"]["background_by_seed"] is True
+    now, before = backgrounds(True, *evaluation), backgrounds(False, *evaluation)
+    assert now[0] == five and before[0] != five and now[1] == before[1]  # only the backgrounds are others
+    # a wish goes first, and a reset without a seed draws as before
+    assert backgrounds(True, (first, {"background": 3}))[0] == ["forest.png"]
+    assert backgrounds(True, (None, {}))[0] == backgrounds(False, (None, {}))[0]
+
+
+def test_the_natural_scenes_differ_only_in_the_backgrounds_and_the_free_arm():
     new, before = settings("x02_bush_natural.yaml"), settings("x02_bush_random.yaml")
     assert new["look"]["normal"].pop("background") == "field_2.png" in new["skybox"].pop("images")
     assert before["look"]["normal"].pop("background") == "campus.png"
+    assert new["look"].pop("background_by_seed") is True and "background_by_seed" not in before["look"]
+    assert new["ripe_in_reach"].pop("arm_gap") == 0.03 and "arm_gap" not in before["ripe_in_reach"]
     assert new == before
     assert SCENES["x02_bush_natural"] is SCENES["x02_bush"]  # the fixed scene
 

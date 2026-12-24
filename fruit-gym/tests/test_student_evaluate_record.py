@@ -134,6 +134,20 @@ def test_the_caption_names_a_reward_that_is_not_the_runs_own(tmp_path):
     assert other == own.replace("reward", "reward (dense)")
 
 
+def test_the_last_line_counts_the_fruit_of_all_episodes_together():
+    pytest.importorskip("torch")
+    from student_rl.evaluate_record import picked_of_all
+
+    rows = [dict(ripe_fruits_picked=picked, ripe_fruits_at_start=present, unripe_fruits_picked=unripe)
+            for picked, present, unripe in ((3, 3, 0), (3, 11, 2), (0, 0, 0))]
+    assert picked_of_all(rows) == (
+        dict(ripe_fruits_at_start=14, ripe_fruits_picked_percent=42.9),  # not the mean of 100% and 27.3%
+        "ripe fruits picked: 6 of 14 (42.9%) | every ripe fruit picked: 1 of 3 episodes | unripe picks: 2")
+    assert picked_of_all(rows[2:]) == (
+        dict(ripe_fruits_at_start=0, ripe_fruits_picked_percent=None),
+        "ripe fruits picked: 0 of 0 | every ripe fruit picked: 0 of 1 episodes | unripe picks: 0")
+
+
 def test_evaluate_record_refuses_a_missing_checkpoint(tmp_path):
     pytest.importorskip("torch")
     from student_rl.evaluate_record import main

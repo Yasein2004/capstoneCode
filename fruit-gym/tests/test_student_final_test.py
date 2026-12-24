@@ -167,10 +167,11 @@ def test_summary_has_one_row_per_combination():
     one, two = summarise(rows)
     low, high = wilson(3, 4)
     assert one == dict(ripe=1, unripe=5, trials=4, successes=3, success_rate=0.75, rate_low=round(low, 4),
-                       rate_high=round(high, 4), successes_clean=2, mean_ripe_picked=0.75, trials_unripe_grasped=2,
-                       median_steps_success=50.0, limit=100)
+                       rate_high=round(high, 4), successes_clean=2, mean_ripe_picked=0.75,
+                       ripe_fruits_picked_percent=75.0, trials_unripe_grasped=2, median_steps_success=50.0, limit=100)
     assert (two["ripe"], two["unripe"], two["trials"], two["successes"]) == (2, 0, 1, 0)
     assert two["mean_ripe_picked"] == 1.0 and two["median_steps_success"] == "" and two["limit"] == 200
+    assert two["ripe_fruits_picked_percent"] == 50.0  # 1 of 2 fruit, although no trial succeeded
 
 
 def test_a_last_row_cut_off_anywhere_is_dropped(tmp_path):
@@ -178,6 +179,8 @@ def test_a_last_row_cut_off_anywhere_is_dropped(tmp_path):
     rows = [_row(2, 3, 0, 170, [94, 170]), _row(2, 3, 1, 200, [94], 12)]
     write_csv(path, TRIAL_FIELDS, rows)
     whole = path.read_bytes()
+    assert read_trials(path) == rows
+    path.write_bytes(whole + whole[whole.index(b"\n") + 1:].replace(b",170,", b",180,"))  # two programs played them at the same time
     assert read_trials(path) == rows
     last_row = whole.rstrip().rfind(b"\n") + 1
     for end in range(last_row, len(whole.rstrip())):
@@ -350,6 +353,40 @@ def test_a_stop_before_the_first_trial_saves_nothing(play, run_dir, tmp_path, mo
     assert play(["--run", run_dir, "--out-dir", out]) == (130, [])
     printed = capsys.readouterr().out
     assert "nothing was saved" in printed and "--resume" not in printed
+
+
+def test_the_percentage_of_the_fruit_is_printed_and_saved(play, run_dir, tmp_path, capsys):
+    out = tmp_path / "out"
+    assert play(["--run", run_dir, *SMALL, "--out-dir", out])[0] == 0
+    printed, rows = capsys.readouterr().out, read_trials(out / "trials.csv")
+    with (out / "summary.csv").open(newline="") as f:
+        summary = {(int(r["ripe"]), int(r["unripe"])): r for r in csv.DictReader(f)}
+    table = printed.split("ripe fruit picked, in % of all ripe fruit\n")[1].splitlines()
+    assert table[0].split() == ["unripe", "fruit:", "0", "3"]
+    for ripe in (1, 2):
+        cells = []
+        for unripe in (0, 3):
+            cell = [r for r in rows if (r["ripe"], r["unripe"]) == (ripe, unripe)]
+            percent = 100 * sum(r["ripe_picked"] for r in cell) / (ripe * 3)
+            assert float(summary[ripe, unripe]["ripe_fruits_picked_percent"]) == round(percent, 1)
+            assert f" steps | {sum(r['success'] for r in cell)}/3, fruit {percent:.0f}%" in printed  # after the last trial
+            cells.append(f"{round(percent, 1):.0f}%")
+        assert table[ripe].split() == [str(ripe), "ripe", *cells]
+
+
+def test_a_test_that_is_not_the_full_one_says_so(play, run_dir, tmp_path, monkeypatch, capsys):
+    def note(i, *options):
+        play(["--run", run_dir, "--no-show", *options, "--out-dir", tmp_path / str(i)])
+        return "this is not the full final test. The plots and tables need all " in capsys.readouterr().out
+
+    play(["--run", run_dir, *SMALL, "--out-dir", tmp_path / "small"])
+    assert "The plots and tables need all 720 trials with the usual settings" in capsys.readouterr().out
+    monkeypatch.setattr(final_test, "TRIALS", 2)  # a short full test, 48 trials
+    monkeypatch.setattr(final_test, "STEPS_PER_RIPE", 3)
+    for i, options in enumerate((["--ripe", 1], ["--ripe", 2, 3, 4], ["--unripe", 0, 5], ["--trials", 1],
+                                 ["--steps-per-ripe", 2], ["--seed", 5])):
+        assert note(i, *options), options
+    assert not note("all") and not note("more", "--unripe", *range(8), "--trials", 3)
 
 
 @pytest.mark.parametrize("broken", [None, "open", "poll", "update", "close"])

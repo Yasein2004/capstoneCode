@@ -46,6 +46,41 @@ def test_logger_never_writes_a_partial_row_when_logging_is_interrupted(tmp_path,
     assert b"\r\r\n" not in (tmp_path / "train.csv").read_bytes()
 
 
+def test_a_resumed_run_leaves_a_new_column_empty_in_its_old_rows(tmp_path, trainer):
+    from logger import Logger
+
+    def process(episodes, **more):
+        logger = Logger(tmp_path)
+        for episode in episodes:
+            with logger.log_and_dump_ctx(10 * episode, ty="train") as log:
+                for k, v in {"episode": episode, "ripe_fruits_picked": 2 * episode, **more}.items():
+                    log(k, v)
+        logger.close()
+
+    process((1, 2, 3))  # the version before the percentage
+    process((3, 4), ripe_fruits_picked_percent=50.0)  # resumed after episode 2, with it
+    rows = list(csv.DictReader((tmp_path / "train.csv").open(newline="")))
+    assert [(float(r["episode"]), float(r["ripe_fruits_picked"]), r["ripe_fruits_picked_percent"]) for r in rows] == [
+        (1, 2, ""), (2, 4, ""), (3, 6, "50.0"), (4, 8, "50.0")]  # empty, not a false 0%
+
+
+def test_the_terminal_lines_have_the_percentage_beside_the_picks(tmp_path, trainer, capsys):
+    from logger import Logger
+    from student_rl.returns import picked_percent
+
+    logger = Logger(tmp_path)
+    for ty, ripe, picked, present in (("train", 3, 3, 7), ("eval", 0.8, 4, 39), ("train", 0, 0, 0)):
+        with logger.log_and_dump_ctx(10, ty=ty) as log:
+            for k, v in {"episode": 1, "ripe_fruits_picked": ripe, "success": 0, "success_rate": 0,
+                         "ripe_fruits_picked_percent": picked_percent(picked, present)}.items():
+                log(k, v)
+    logger.close()
+    train, evaluation, unknown = capsys.readouterr().out.splitlines()
+    assert "| RIPE: 3 | RIPE%: 42.9 | SUC: 0 |" in train
+    assert "| RIPE: 0.8000 | RIPE%: 10.3 |" in evaluation
+    assert "| RIPE: 0 | RIPE%: - | SUC: 0 |" in unknown
+
+
 def test_trim_csv_drops_rows_after_the_resumed_step(tmp_path, trainer):
     path = tmp_path / "eval.csv"
     with path.open("w", newline="") as f:

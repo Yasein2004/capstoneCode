@@ -616,7 +616,7 @@ class PickMultiStrawbHardEnv(MujocoEnv, utils.EzPickle):
         if unknown:
             raise ValueError(f"these scenes do not know the reset options {sorted(unknown)}")
         for r in self._randomisers:
-            r.begin_episode(options)
+            r.begin_episode(options, seed)
         return super().reset(seed=seed, options=options)
 
     def _reset_episode_state(self) -> None:
