@@ -132,7 +132,7 @@ domain_randomization:
     position_range_high: [0.1, 0.16, 0.1]
     cluster_rotation_angle_range: [-0.1, 0.1]
     position_deviation_std: [0.02, 0.06, 0.06]
-    # The easy start (student_rl/easy_start.py) begins near the places of the stage-1 scene: its shift
+    # The easy start (student_rl/easy_start.py) begins at the places of the stage-1 scene: its shift
     # of the cluster, and the offsets of its ten fruit plants in units of the spread (the last row is a
     # free spot for an eleventh plant, which that scene does not have).
     places_centre: [0.029024, -0.003375, 0.044524]

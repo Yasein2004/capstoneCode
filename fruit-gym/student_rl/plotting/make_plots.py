@@ -4,6 +4,8 @@ r"""make_plots.py - the figures and tables of the DrM experiments, from the run 
     python fruit-gym/student_rl/plotting/make_plots.py --run <run>           one page for one run, also while it trains
     python fruit-gym/student_rl/plotting/make_plots.py --final-test <run> <run> ...   the final tests of any runs side by side
     python fruit-gym/student_rl/plotting/make_plots.py --example             the same figures from simulated runs, to see them
+    python fruit-gym/student_rl/plotting/make_plots.py --full-random-percent 80 --frames 5000000     how random the scenes of
+                                                                             such a run will be (Plot 21); it needs no run
 
 Figures, tables and numbers.json (every drawn number) go to student_rl/plots/. README.md in this folder explains every figure
 and what may be concluded from it. The run folders are only read. It needs no GPU, so it can run next to a training.
@@ -16,7 +18,7 @@ HOW IT WORKS
   3. runs.py reads the log files and puts them into blocks of 100,000 steps, between two of DrM's perturbations.
   4. The figures are drawn. One that cannot be drawn yet is left out and listed with the reason at the end.
 Folders: plots/<kind of scenes>/seed17/ (one per seed), .../mean_of_seeds/ (two or more seeds), plots/background/ (Plots 15 and
-16), plots/one_run/, plots/final_test/, plots/example/. A new call replaces the figures of the last one for the same kind of
+16), plots/one_run/, plots/final_test/, plots/easy_start/, plots/example/. A new call replaces the figures of the last one for the same kind of
 scenes; files of your own stay.
 """
 from __future__ import annotations
@@ -45,6 +47,7 @@ import numpy as np
 
 from .context import Context
 from .dormancy import plot03, plot04, plot06, plot08, plot10, plot11
+from .easy_start_plan import draw_plan, plot21, planned
 from .learning import plot01, plot02, plot09, plot18, plot20
 from .one_run import one_run_page, progress
 from .roles import Found, find_run, run_folders
@@ -57,7 +60,7 @@ from .trials import compare_final_tests, plot05, plot12, plot13
 
 STUDENT_RL = Path(__file__).resolve().parents[1]
 EXPERIMENT_1 = {"Plot 1": plot01, "Plot 2": plot02, "Plot 3": plot03, "Plot 4": plot04, "Plot 5": plot05, "Plot 13": plot13,
-                "Plot 14": plot14, "Plot 17": plot17, "Plot 18": plot18, "Plot 20": plot20}
+                "Plot 14": plot14, "Plot 17": plot17, "Plot 18": plot18, "Plot 20": plot20, "Plot 21": plot21}
 EXPERIMENT_2 = {"Plot 6": plot06, "Plot 7": plot07, "Plot 8": plot08, "Plot 9": plot09, "Plot 10": plot10, "Plot 11": plot11,
                 "Plot 12": plot12, "Plot 19": plot19, "Table 2": table2}
 MEAN = ("Plot 1", "Plot 2", "Plot 3", "Plot 4", "Plot 5", "Plot 13", "Plot 20")      # these also exist as mean of the seeds
@@ -310,6 +313,18 @@ def final_tests(args, out: Path) -> list[Folder]:
     return [folder]
 
 
+def easy_start(args, out: Path) -> list[Folder]:
+    """Plot 21 for a percentage and a length that are typed as for the training, before there is such a run."""
+    percent, steps = args.full_random_percent, args.frames
+    folder = Folder(Context(out / "easy_start" / f"{percent:g}_percent_of_{steps}_steps"))
+    words = f"Random scenes, a run of {steps:,} steps with --full-random-percent {percent:g}."
+    folder.draw({"Plot 21": lambda c: draw_plan(c, planned(percent, steps), words)})
+    folder.write(note="calculated from the settings, no run", conventions="One value per 20 training episodes, at the steps in "
+                 "'steps'. Names with 'percent' are in percent.")
+    folder.report()
+    return [folder]
+
+
 def parse_args(argv):
     ap = argparse.ArgumentParser(description="Figures and tables of the DrM experiments (README.md in this folder).")
     ap.add_argument("--run", metavar="RUN", help="only one page for this run, also while it trains")
@@ -317,6 +332,11 @@ def parse_args(argv):
                     help="only the final tests of these runs side by side; they may have been trained in different scenes")
     ap.add_argument("--example", action="store_true",
                     help="simulated runs instead of real ones (with --scenes fixed: in the fixed scene); go to plots/example")
+    ap.add_argument("--full-random-percent", type=float, metavar="PERCENT",
+                    help="only Plot 21: how random the training scenes are at every step of a run with this option of the "
+                         "training. It is calculated, no run is needed")
+    ap.add_argument("--frames", type=int, metavar="STEPS",
+                    help="with --full-random-percent: the length of the run (default 5,000,000)")
     ap.add_argument("--runs", type=Path, default=STUDENT_RL / "runs",
                     help="folder of the run folders (default student_rl/runs)")
     ap.add_argument("--out", type=Path, default=STUDENT_RL / "plots",
@@ -337,6 +357,12 @@ def parse_args(argv):
     ap.add_argument("--min-units", type=float, default=5.0,
                     help="Plot 6 and Table 2: a factor needs at least this many dormant units on average at 0.025 (default 5)")
     args = ap.parse_args(argv)
+    if args.full_random_percent is None and args.frames is not None:
+        ap.error("--frames needs --full-random-percent; the figures of a run take their length from the run")
+    args.frames = 5_000_000 if args.frames is None else args.frames
+    if args.full_random_percent is not None and not (0 < args.full_random_percent <= 100 and args.frames >= 100_000):
+        ap.error("--full-random-percent: more than 0 and at most 100 (with 0 every training scene is fully random, there is "
+                 "nothing to draw); --frames: at least 100,000")
     args.typed = " ".join(map(quoted, sys.argv[1:] if argv is None else argv))
     return args
 
@@ -346,7 +372,8 @@ def main(argv=None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     args = parse_args(argv)
-    draw = example if args.example else one_run if args.run else final_tests if args.final_test else everything
+    draw = easy_start if args.full_random_percent is not None else example if args.example else one_run if args.run else \
+        final_tests if args.final_test else everything
     try:
         folders = draw(args, args.out.resolve())
     except NotDrawable as reason:                                  # a named run whose first episode is not finished yet

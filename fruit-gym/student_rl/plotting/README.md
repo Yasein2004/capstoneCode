@@ -15,10 +15,10 @@ Contents: [1 Status](#1-status) · [2 Make the figures](#2-make-the-figures) · 
 **On 23 December 2026 no run of experiment 1 or 2 exists, no test in training scenes and no final test.** Everything in
 `student_rl/plots/example/` is invented: never quote a number from it. Only these figures have real data today: Plots 15 and 16,
 and Plots 1, 2, 3, 4, 6, 14, 17, 18, 19 and 20 of the stopped run of 23 December (random scenes with 21 backgrounds, 232,000 steps,
-2 ripe picks), which is not part of an experiment.
+2 ripe picks), which is not part of an experiment. Plot 21 shows no data of a run: it is calculated from the settings, also without a run (section 2).
 
 How to check later: open `numbers.json` in the folder of the figures.
-- `note` must be `real data`. Simulated figures also have a grey banner.
+- `note` must be `real data`. Simulated figures also have a grey banner. Only a plan without a run (folder `easy_start/`) has `calculated from the settings, no run`.
 - `runs` lists the run folders, `decision` the result of Table 1. `finished_blocks` of a run: the values of later blocks can still change.
 - `not_drawn` says which figures are missing and why, `remarks` what to know about the others.
 
@@ -35,6 +35,7 @@ python fruit-gym/student_rl/plotting/make_plots.py
 | `make_plots.py` | all figures and tables that the runs in `student_rl/runs` allow |
 | `make_plots.py --run <run>` | one page for one run, also while it trains, and a short text report |
 | `make_plots.py --final-test <run> <run> ...` | the final tests of any runs side by side, also of runs from different scenes |
+| `make_plots.py --full-random-percent 80 --frames 5000000` | Plot 21 for such a run: how random its training scenes will be at every step. It is calculated, no run is needed |
 | `make_plots.py --example` | the same figures from simulated runs (`--scenes fixed`: in the fixed scene) |
 
 | Folder in `student_rl/plots/` | Content |
@@ -42,7 +43,7 @@ python fruit-gym/student_rl/plotting/make_plots.py
 | `<kind of scenes>/seed17/`, `seed18/`, ... | one seed: all figures of experiment 1; of experiment 2 for the seed of its runs (Plot 6 for every seed, because it needs only the baseline) |
 | `<kind of scenes>/mean_of_seeds/` | experiment 1, mean of the seeds: Plots 1 to 5, 13, 20 and Table 1 (two or more seeds) |
 | `background/` | Plots 15 and 16 |
-| `one_run/`, `final_test/`, `example/` | the special calls above (one page and one `.json` with its numbers per run in `one_run/`) |
+| `one_run/`, `final_test/`, `easy_start/`, `example/` | the special calls above (one page and one `.json` with its numbers per run in `one_run/`; one folder per percentage and length in `easy_start/`) |
 
 In each folder: the figures (`.png`, with a note under the figure), `table1.csv` and `table2.csv` (for Excel), `numbers.json` (every
 drawn number) and `captions.txt` (the notes, as material for the captions). In `thesis/`: the same figures as `.pdf` without the note, and
@@ -92,14 +93,14 @@ Runs of different kinds never share a figure. Three exceptions: Plot 15, whose q
 because there all networks play the same test scenes; and Plot 16, whose 15 earlier runs come from two fixed scenes (14 original, 1
 `x02_bush`).
 
-**Random scenes start easy.** The positions of the plants grow from 20% to 100% of their range. The look (background, light, table and
+**Random scenes start easy.** First the plants keep their positions (still phase, 0% of the range), then the range grows to 100%. The look (background, light, table and
 plant colours) is random in 1 of the first 20 episodes, then in more and more of every 20, until all have it. How long this takes is a
-percentage of the run (`--full-random-percent`, default 80), turned into steps when the run starts: with 5,000,000 steps the positions are
-complete at step 2,106,000 and the look at step 4,000,000. (The stopped run of 23 December: 400,000 and 760,000.) A run that was extended
+percentage of the run (`--full-random-percent`, default 80), turned into steps when the run starts: with 5,000,000 steps the positions change from step 500,000 on, are
+complete at step 2,106,000 and the look at step 4,000,000. (The stopped run of 23 December: from 20% at step 0, then 400,000 and 760,000.) A run that was extended
 keeps the steps of its first start. The vertical line "full difficulty from here on" marks the later of the two steps in training panels;
 it is read from the settings of the run and lies a little earlier when episodes end early. There is no line when the scenes get harder
 until the end of the run (100 percent, or a run that was stopped before), and none with 0 percent, where all scenes are fully random. The
-evaluations are fully random from the start.
+evaluations are fully random from the start. Plot 21 draws this plan, Plot 18 the course that a run really had.
 
 ## 5 Definitions
 
@@ -190,6 +191,7 @@ whether it does more than that.
 |---|---|---|---|
 | **Plot 13** Final test in new scenes (core) | The success rate: how often are all ripe fruits picked in scenes that no network has seen? Counterpart of Fig. 7 of the Fruit Gym paper. Upper right: how many of all ripe fruits were picked (%)? | "With one ripe fruit the network solved x of 180 trials." "With 4 ripe fruits it solved x of 180 trials and picked y% of the ripe fruits." | "It works in front of new backgrounds": the 5 backgrounds are those of the random training scenes. "The success rate was y%" for the ripe fruits picked |
 | **Plot 15** Fixed scene and random scenes | Does the dormant ratio behave differently in random scenes? Counterpart of DrM Fig. 19 | "In random scenes β fell as early and stayed as low." | "Random scenes lower the dormant ratio": one run each |
+| **Plot 21** The plan of the easy start (random scenes only) | How random are the training scenes at every step? Places of the plants and random look. Calculated from the settings of the runs, if no episode ends early; the same for all compared runs | "The places of the plants begin to change at step 500,000 and have their full range from step 2,106,000 on." | It as a measurement: it is a plan. "The still phase helps the agent": no run without it is planned |
 | **Plot 16** Earlier runs | 15 runs in the fixed scenes: β and picks | "No run learned to pick while β stayed above the target. Eleven runs got below it, and four of them learned." | "because", "predicts": the groups also have different rewards |
 
 ## 7 What may be said
@@ -245,6 +247,7 @@ new scenes" (after it) are three different things.
 | Part | Figures and tables |
 |---|---|
 | Method, 4.6: how DrM reacts to β | Plot 19, or the draft's Figure `fig:control`, which has the same three curves without the runs. Not both |
+| Method, 4.4: the training scenes | Plot 21, or Figure `fig:ch4-easy-start` in `thesis_chapters/latex/chapter4.tex` (4.4.3), which shows the same plan. Not both |
 | Method, 4.9.3: metrics | Section 5 of this file; the rule of Table 1 |
 | Results, experiment 1 (folder `seed17/`; with a second seed `mean_of_seeds/`) | Plot 1, Plot 2, Plot 3, Table 1 |
 | Results, dormant ratio and learning | Plot 14 (one seed), Plot 16 |
@@ -290,7 +293,7 @@ public code has 21 backgrounds, our test 5. The full list is at the top of `stud
 | `runs.py` | reads one run folder; every definition of Section 5 is a method there; `Seeds` = several runs as one |
 | `roles.py` | finds the runs, gives them their parts, checks that they can be compared |
 | `context.py`, `style.py` | shared parts of the figures; look, axes, thesis version |
-| `learning.py`, `dormancy.py`, `signals.py`, `trials.py`, `strips.py` | the figures: 1, 2, 9, 18, 20 · 3, 4, 6, 8, 10, 11 · 7, 14, 15, 16, 19 · 5, 12, 13 · 17 |
+| `learning.py`, `dormancy.py`, `signals.py`, `trials.py`, `strips.py`, `easy_start_plan.py` | the figures: 1, 2, 9, 18, 20 · 3, 4, 6, 8, 10, 11 · 7, 14, 15, 16, 19 · 5, 12, 13 · 17 · 21 |
 | `tables.py` | Tables 1 and 2, the rule |
 | `one_run.py` | the page for one run |
 | `example_data.py` | simulated runs in the trainer's file formats, for `--example` and the tests |

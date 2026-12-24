@@ -92,8 +92,8 @@ TASK_RECORD_TERMS = ("r_progress", "r_ready")
 
 
 # Config fields that only a randomised run has; the config files of stage-1 runs stay without them.
-STAGE_2_FIELDS = ("easy_start_episode", "first_places", "places_episodes", "first_looks", "more_looks",
-                  "eval_offset_frames")
+STAGE_2_FIELDS = ("easy_start_episode", "first_places", "still_episodes", "places_episodes", "first_looks",
+                  "more_looks", "eval_offset_frames")
 
 
 # ============================================================
@@ -122,14 +122,14 @@ class Config:
 
     # stage 2, only with randomize_domain (STAGE_2_FIELDS; set by enter_stage_2, fixed for the run):
     # the easy start (student_rl/easy_start.py), counted in training episodes from easy_start_episode
-    # (0 = a new run, -1 = off: fully random scenes from the start). set_easy_start() replaces
-    # places_episodes, first_looks and more_looks once, when the random scenes begin (the values here, 75%
-    # of 2,000,000 steps, are only placeholders); 0, 20, 0 is a run without an easy start
-    # (--full-random-percent 0). The run started on 2026-12-23 at 06:33 has places_episodes 200 and
-    # more_looks 1 in its checkpoint and keeps them
+    # (0 = a new run, -1 = off: fully random scenes from the start). set_easy_start() replaces the four values
+    # after first_places once, when the random scenes begin (the values here are only placeholders); 0, 0, 20, 0
+    # is a run without an easy start (--full-random-percent 0). The run started on 2026-12-23 at 06:33 has
+    # first_places 0.2, places_episodes 200 and more_looks 1 in its checkpoint and keeps them
     easy_start_episode: int = -1
-    first_places: float = 0.2                # share of the random places at the first episode ...
-    places_episodes: int = 400               # ... and episodes until it is 1
+    first_places: float = 0.0                # share of the random places in the first ...
+    still_episodes: int = 0                  # ... still_episodes episodes; from there on it grows ...
+    places_episodes: int = 400               # ... in a straight line and is 1 from this episode on
     first_looks: int = 1                     # episodes with a random look among the first 20 ...
     more_looks: float = 0.5                  # ... and more in every further 20, rounded down
     eval_offset_frames: int = 0              # evaluate this many steps before each multiple of eval_every_frames
@@ -219,8 +219,8 @@ class Config:
         """The easy start ends at `percent` of the steps from step `begin` to the end of the run
         (--full-random-percent). Only for the start that begins the random scenes: the values are saved with
         the run, so a resumed or an extended run keeps its growth."""
-        episodes = (self.num_train_frames - begin) / self.episode_limit
-        self.places_episodes, self.first_looks, self.more_looks = easy_start.growth(percent, episodes, self.first_looks)
+        growth = easy_start.growth(percent, (self.num_train_frames - begin) / self.episode_limit, self.first_looks)
+        self.still_episodes, self.places_episodes, self.first_looks, self.more_looks = growth
 
     def apply_smoke(self) -> None:
         """Tiny settings that exercise every code path (seed phase, updates, perturbation,
@@ -268,8 +268,8 @@ class Config:
         assert self.stddev_type in ("dormant", "awake", "max")
         assert self.update_every_steps >= 1 and self.eval_every_frames > 0 and self.save_every_frames > 0
         assert 0 <= self.eval_offset_frames < self.eval_every_frames
-        assert 0 <= self.first_places <= 1 and self.first_looks >= 0 and self.more_looks >= 0
-        assert self.video_every_evals >= 0 and self.video_width > 0 and self.video_height > 0
+        assert 0 <= self.first_places <= 1 and 0 <= self.still_episodes <= max(0, self.places_episodes - 1)
+        assert min(self.first_looks, self.more_looks, self.video_every_evals) >= 0 < min(self.video_width, self.video_height)
         if self.separate_encoders:
             assert len(self.cameras) >= 2, "separate_encoders needs two or more cameras (one encoder per camera)"
         assert self.dormant_perturb_interval % self.update_every_steps == 0, \
@@ -446,8 +446,8 @@ class Workspace:
             seed = int(self.seed_rng.integers(1_000_000, 2**31 - 1))
             time_step = self.env.reset(seed=seed, options=easy_start.scene_options(
                 self.global_episode - cfg.easy_start_episode, seed=cfg.seed, first_places=cfg.first_places,
-                places_episodes=cfg.places_episodes, first_looks=cfg.first_looks, more_looks=cfg.more_looks,
-                backgrounds=easy_start.backgrounds_of(self.env.env)))
+                still_episodes=cfg.still_episodes, places_episodes=cfg.places_episodes, first_looks=cfg.first_looks,
+                more_looks=cfg.more_looks, backgrounds=easy_start.backgrounds_of(self.env.env)))
         else:
             seed = int(self.seed_rng.integers(2**31 - 1))
             time_step = self.env.reset(seed=seed)
@@ -1122,9 +1122,9 @@ def parse_args(argv=None):
                          "(student_rl/easy_start.py); best with a new run")
     ap.add_argument("--full-random-percent", type=_percent, default=None, metavar="PERCENT",
                     help="with --randomize-domain: from this percentage of the run's steps on, every training scene is "
-                         "fully random (0 to 100, default 80; 0 = from the first episode). The places of the plants "
-                         "have their full range a little after half of that time. Turned into steps once, when the "
-                         "random scenes begin; fixed for the run, also when --resume extends it")
+                         "fully random (0 to 100, default 80; 0 = from the first episode). The plants keep their places "
+                         "for the first eighth of that time and have their full range a little after half of it. Turned "
+                         "into steps once, when the random scenes begin; fixed for the run, also when --resume extends it")
     ap.add_argument("--reward-mode", choices=REWARD_MODES,
                     help="reward of a new run (default potential_v3pro, the newest); fixed for the run")
     ap.add_argument("--scene", choices=("original", "x02_bush"),
@@ -1527,15 +1527,15 @@ def main(argv=None) -> None:
 
     print(f"run directory: {run_dir}")
     print(f"utils module: {utils.__file__}")
-    if random_begin is None:
-        random_begin = scene_log.random_begin(run_dir)
+    random_begin = scene_log.random_begin(run_dir) if random_begin is None else random_begin
     ends = easy_start.complete_from(cfg.to_dict(), random_begin)
     print(f"scenes: {cfg.scene}" + (f", random ({random_scenes_file(cfg.scene).name}), easy start "
                                     f"{'on' if ends else 'off'}" if cfg.randomize_domain
                                     else ", fixed") + f" | environment: {Path(fruit_gym.__file__).parent}")
     if ends:
-        print(f"easy start: the places of the plants have their full range from about step {ends[0]:,}; background, "
-              f"light, table and plant colours are random in every episode from about step {ends[1]:,}"
+        grow = ends[0] - (cfg.places_episodes - cfg.still_episodes) * cfg.episode_limit
+        print(f"easy start: the plants' places change from about step {grow:,} on, have their full range from about step "
+              f"{ends[0]:,}; background, light, table and plant colours are random in every episode from about step {ends[1]:,}"
               + ("" if max(ends) < cfg.num_train_frames else "; the scenes get harder until the end of this run"))
     elif cfg.randomize_domain:
         print("every training scene is fully random")

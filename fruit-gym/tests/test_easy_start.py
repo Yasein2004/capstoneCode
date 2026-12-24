@@ -20,9 +20,9 @@ SKYBOXES = CONFIG_DIR.parent / "envs" / "xmls" / "textures" / "skyboxes"
 
 
 def options(episode, seed=17, backgrounds=(5, 0)):
-    """The options of training episode `episode` (from 0) with the trainer's own numbers."""
-    return easy_start.scene_options(episode, seed=seed, first_places=0.2, places_episodes=400, first_looks=1,
-                                    more_looks=0.5, backgrounds=backgrounds)
+    """The options of training episode `episode` (from 0) in a run of 2,000,000 steps with 75 percent."""
+    return easy_start.scene_options(episode, seed=seed, first_places=0.0, still_episodes=95, places_episodes=400,
+                                    first_looks=1, more_looks=0.5, backgrounds=backgrounds)
 
 
 def settings(name):
@@ -148,8 +148,10 @@ def test_every_background_is_shown_once_before_any_comes_back(count, normal):
 
 
 def test_places_grow_in_a_line():
-    assert [round(options(n)["places"], 3) for n in (0, 100, 200, 399, 400, 999)] == [0.2, 0.4, 0.6, 0.998, 1.0, 1.0]
-    assert easy_start.places_share(0, first=0.2, episodes=0) == 1.0
+    """First the plants stay at their places; the runs before 2026-12-24, 17:00 began at 20 percent and grew at once."""
+    assert [round(options(n)["places"], 3) for n in (0, 95, 156, 248, 399, 400, 999)] == [0, 0, 0.2, 0.502, 0.997, 1, 1]
+    assert [round(easy_start.places_share(n, 0.2, 400), 3) for n in (0, 100, 200, 399, 400)] == [0.2, 0.4, 0.6, 0.998, 1]
+    assert easy_start.places_share(0, first=0.0, episodes=0) == 1.0
 
 
 def test_schedule_depends_on_seed_and_episode_alone():
@@ -179,7 +181,7 @@ def test_a_new_randomised_run(trainer):
     cfg.finalize()
     cfg.validate()
     assert (cfg.easy_start_episode, cfg.num_eval_episodes) == (0, 5)
-    assert (cfg.first_places, cfg.places_episodes, cfg.first_looks, cfg.more_looks) == (0.2, 400, 1, 0.5)
+    assert (cfg.first_places, cfg.still_episodes, cfg.places_episodes, cfg.first_looks, cfg.more_looks) == (0, 0, 400, 1, 0.5)
     assert (cfg.eval_every_frames, cfg.eval_offset_frames) == (100_000, 10_000)
     assert trainer.Config.from_dict(json.loads(json.dumps(cfg.to_dict()))) == cfg
     kwargs = cfg.env_config().env_kwargs()
@@ -188,7 +190,8 @@ def test_a_new_randomised_run(trainer):
     assert "fixed_scene" not in kwargs
 
 
-@pytest.mark.parametrize("own", [{}, {"places_episodes": 200, "more_looks": 1}])  # new runs, and the run of 06:33
+@pytest.mark.parametrize("own", [{"still_episodes": 95},  # a new run, and the run of 2026-12-23, 06:33
+                                 {"first_places": 0.2, "places_episodes": 200, "more_looks": 1}])
 def test_the_trainer_gives_every_episode_the_scene_of_its_settings(trainer, monkeypatch, own):
     monkeypatch.setattr(easy_start, "backgrounds_of", lambda env: (5, 0))
     cfg = trainer.Config(**own)
@@ -199,18 +202,18 @@ def test_the_trainer_gives_every_episode_the_scene_of_its_settings(trainer, monk
     for n in numbers:
         workspace.global_episode = 100 + n
         trainer.Workspace._reset_train(workspace)
-    growth = {"places_episodes": 400, "more_looks": 0.5, **own}
-    assert seen == [easy_start.scene_options(n, seed=17, first_places=0.2, first_looks=1, backgrounds=(5, 0), **growth)
-                    for n in numbers]
+    growth = {"first_places": 0.0, "still_episodes": 0, "places_episodes": 400, "more_looks": 0.5, **own}
+    assert seen == [easy_start.scene_options(n, seed=17, first_looks=1, backgrounds=(5, 0), **growth) for n in numbers]
 
 
 def test_the_run_with_21_backgrounds_goes_on_with_them(trainer):
     """The run started on 2026-12-23 at 06:33 has the scene x02_bush in its checkpoint."""
-    saved = trainer.Config(scene="x02_bush", randomize_domain=True, easy_start_episode=0, places_episodes=200,
-                           more_looks=1).to_dict()
+    saved = trainer.Config(scene="x02_bush", randomize_domain=True, easy_start_episode=0, first_places=0.2,
+                           places_episodes=200, more_looks=1).to_dict()
+    del saved["still_episodes"]  # it is older than this setting
     cfg = trainer.Config.from_dict(json.loads(json.dumps(saved)))
     assert cfg.scene == "x02_bush"
-    assert (cfg.places_episodes, cfg.more_looks) == (200, 1)  # and with its own, faster growth
+    assert (cfg.first_places, cfg.still_episodes, cfg.places_episodes, cfg.more_looks) == (0.2, 0, 200, 1)  # its own growth
     assert Path(cfg.env_config().env_kwargs()["config_path"]) == CONFIG_DIR / "x02_bush_random.yaml"
 
 

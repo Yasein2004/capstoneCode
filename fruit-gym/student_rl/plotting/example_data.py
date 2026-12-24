@@ -38,7 +38,7 @@ KEY, FAKE_SHA = 20270104, "0" * 64           # the first number of every random 
 CAMERAS = ["wrist1", "wrist2"]
 SCENE_FILE = Path(__file__).resolve().parents[2] / "fruit_gym" / "configs" / "x02_bush_natural.yaml"
 STEPS = 2_000_000
-EASY_START = dict(first_places=0.2, places_episodes=400, first_looks=1, more_looks=0.5)    # 75 percent of 2,000,000 steps
+EASY_START = dict(first_places=0.0, still_episodes=95, places_episodes=400, first_looks=1, more_looks=0.5)  # 75% of 2M steps
 FIRST, LIMIT, BLOCK = 4_000, 2_000, 100_000  # step of the first update, longest episode, steps between two perturbations
 GRID, REF = (0.01, 0.025, 0.05, 0.1), 0.025  # the measuring thresholds of the log, and the common one
 AROUND = {("actor", "all"), ("critic", "q1_path"), ("value", "all")}         # the parts kept around a perturbation
@@ -285,7 +285,7 @@ def scene(seed: int, places: float = 1.0, background: str = "", random_look: boo
            "fruit_plants": plants, "berries": berries, "ripe": int(np.clip(rng.binomial(berries, 1 / 3), 2, 15)),
            "leaf_plants": int(rng.integers(4, 9)), "leaf_plants_hidden": 0,
            "leaf_move_cm": round(float(np.clip(rng.normal(8.9, 2.5), 3, 16)), 1),
-           "attempts": int(rng.geometric(1 - 0.6 * ((places - 0.2) / 0.8) ** 2))}
+           "attempts": int(rng.geometric(1 - 0.6 * places ** 2))}
     return {**row, **EVALUATION.get(seed, {})}
 
 

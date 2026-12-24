@@ -20,8 +20,9 @@ pd = pytest.importorskip("pandas")
 pytest.importorskip("matplotlib")
 pytest.importorskip("yaml")
 
-from student_rl.plotting import (dormancy, learning, make_plots, roles, runs, signals, strips, style, tables,  # noqa: E402
-                                 trials)
+from student_rl import easy_start  # noqa: E402
+from student_rl.plotting import (dormancy, easy_start_plan, learning, make_plots, roles, runs, signals, strips,  # noqa: E402
+                                 style, tables, trials)
 from student_rl.plotting.example_data import write_examples  # noqa: E402
 from student_rl.plotting.roles import Found, Roles  # noqa: E402
 from student_rl.plotting.runs import OWN, SAME, NotDrawable, Run, Seeds, Series, grouped, over_seeds  # noqa: E402
@@ -545,7 +546,7 @@ def test_all_figures_of_random_scenes(random_runs, tmp_path, monkeypatch, capsys
     assert files_of(random_runs) == before  # the runs are only read
     assert [p.name for p in (folder / "seed99").iterdir()] == ["mine.txt"] and not (folder / "seed98").exists()
     drawn = {p.name.split("_")[0] for p in (folder / "seed17").glob("*.png")}
-    assert drawn >= {f"plot{n:02d}" for n in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 18, 19, 20)}
+    assert drawn >= {f"plot{n:02d}" for n in (*range(1, 15), *range(18, 22))}
     assert {p.name.split("_")[0] for p in (folder / "mean_of_seeds").glob("*.png")} == {
         f"plot{n:02d}" for n in (1, 2, 3, 4, 5, 13, 20)}
     other = {p.name.split("_")[0] for p in (folder / "seed18").glob("*.png")}  # experiment 2 has one seed, but Plot 6 ...
@@ -566,6 +567,7 @@ def test_all_figures_of_random_scenes(random_runs, tmp_path, monkeypatch, capsys
     training = next(v for k, v in numbers["table1"]["rows"].items() if k.startswith("Training, last block"))
     assert training["ripe fruits picked (%)"]["shared"]["values"] == pytest.approx(  # the last point of Plot 1
         [100 * sums.ripe_picked.iloc[-1] / sums.ripe.iloc[-1]], abs=1e-4)
+    assert numbers["plot21"]["easy_start_ends_at_step"] == 1_520_000  # the plan of these runs, which end before it does
     out = capsys.readouterr().out
     assert "Open first" in out and "FAILED" not in out
 
@@ -607,7 +609,8 @@ def test_all_figures_of_the_fixed_scene_from_runs_that_count_as_real(fixed_runs,
     tex = (folder / "thesis" / "table1.tex").read_text(encoding="utf-8")
     assert "tabular" in tex and all(run.name in tex for run in real.iterdir() if run.name.endswith("shared"))
     assert "% [x to y] = 95% interval" in tex  # here only the final test has intervals
-    assert "Plot 18" in capsys.readouterr().out  # it needs random scenes
+    out = capsys.readouterr().out
+    assert "Plot 18" in out and "Plot 21" in out  # they need random scenes
 
 
 def test_the_notes_of_random_scenes(random_runs, tmp_path, monkeypatch):
@@ -673,6 +676,132 @@ def test_equal_lines_stay_visible_also_with_many_blocks(blocks, sizes):
     style.plt.close(fig)
     c = style.Curve("", SimpleNamespace(steps=blocks * 100_000, block_size=100_000), "", "", "")          # without a line
     assert [style.mark_size(c, rank, 4.2) for rank in (2, 1, 0)] == ([5.0, 3.4, 2.6] if blocks > 30 else [4.2] * 3)
+
+
+@pytest.mark.parametrize("percent, steps, marks", [
+    (80, 5_000_000, (500_000, 2_106_000, 4_000_000)), (60, 5_000_000, (376_000, 1_578_000, 3_000_000)),
+    (80, 1_400_000, (140_000, 590_000, 1_120_000))])
+def test_the_plan_of_the_easy_start_is_what_the_trainer_does(percent, steps, marks):
+    """Plot 21 against the scenes that the trainer asks for, episode by episode."""
+    cfg = easy_start_plan.planned(percent, steps)
+    plan = easy_start_plan.Plan(cfg)
+    assert (plan.still, plan.full, plan.end) == marks and (plan.places[0], plan.look[0], plan.look_at_full) == (0, 5, 50)
+    growth = {k: cfg[k] for k in ("first_places", "still_episodes", "places_episodes", "first_looks", "more_looks")}
+    scenes = [easy_start.scene_options(n, seed=17, backgrounds=(5, 0), **growth) for n in range(steps // 2_000)]
+    np.testing.assert_allclose(plan.places[:-1], [100 * s["places"] for s in scenes])
+    np.testing.assert_allclose(plan.look[:-1:20], 5 * np.reshape([s["random_look"] for s in scenes], (-1, 20)).sum(axis=1))
+    random, last = [s["places"] == 1 and s["random_look"] for s in scenes], plan.end // 2_000
+    assert all(random[last:]) and not all(random[last - 20:last])
+
+
+def test_a_plan_without_a_run_has_the_settings_of_the_trainer():
+    pytest.importorskip("torch")
+    pytest.importorskip("dm_env")
+    from student_rl.train_fruitgym import Config
+
+    for percent, steps in ((80, 5_000_000), (35, 1_234_567), (100, 1_400_000)):
+        config = Config(num_train_frames=steps)
+        config.enter_stage_2(0)
+        config.set_easy_start(percent, 0)
+        plan = easy_start_plan.planned(percent, steps)
+        assert plan == {k: v for k, v in config.to_dict().items() if k in plan} | {"randomize_domain": True}
+
+
+def test_older_runs_have_a_plan_and_runs_without_an_easy_start_have_none():
+    old = {**easy_start_plan.planned(80, 1_000_000), "first_places": 0.2, "places_episodes": 200, "more_looks": 1.0}
+    del old["still_episodes"]                                       # the run of 23 December 2026
+    plan = easy_start_plan.Plan(old)
+    assert (plan.still, plan.full, plan.end, plan.places[0]) == (plan.begin, 400_000, 760_000, 20)
+    for cfg in (easy_start_plan.planned(0, 1_000_000), {**old, "easy_start_episode": -1}):
+        with pytest.raises(NotDrawable, match="no easy start"):
+            easy_start_plan.Plan(cfg)
+
+
+def test_the_picture_of_the_plan_shows_the_plan(tmp_path, monkeypatch):
+    """The lines, the marked steps, the shaded parts, the words and the numbers of Plot 21, for the planned runs."""
+    pages, cfg = [], easy_start_plan.planned(80, 5_000_000)
+    monkeypatch.setattr(style.Page, "save", lambda page, name: pages.append(page))
+    ctx, plan = make_plots.Context(tmp_path), easy_start_plan.Plan(cfg)
+    easy_start_plan.draw_plan(ctx, cfg, "Random scenes.")
+    fig = pages[0].fig
+    ax = fig.axes[-1]
+    colors = (easy_start_plan.PLACES, easy_start_plan.LOOK)
+    for line, share, color in zip(ax.lines, (plan.places, plan.look), colors):
+        np.testing.assert_array_equal(line.get_xydata(), np.column_stack([2_000 * np.arange(2_501), share]))
+        assert line.get_color() == color
+    marks = ((500_000, "the places begin to change"), (2_106_000, "places at their full range"),
+             (4_000_000, "end of the easy start"))
+    above = [t.get_text() for t in fig.texts]
+    assert above[:6] == [text for step, words in marks for text in (f"step {step:,}", words)]
+    assert "from step 4,000,000 on" in above[-1].replace("\n", " ")
+    assert [line.get_xdata()[0] for line in ax.lines[2:5]] == [step for step, _ in marks]
+    assert [(p.get_x(), p.get_x() + p.get_width()) for p in ax.patches] == [(0, 500_000), (4_000_000, 5_000_000)]
+    inside = {t.get_text(): t.get_color() for t in ax.texts}
+    assert {"1 of 20", "10 of 20", "still\nphase", "the last\n1,000,000 steps:\nonly fully\nrandom scenes"} <= set(inside)
+    assert (inside["Places of the plants"], inside["Random look"]) == colors
+    assert [t.get_text() for t in ax.get_yticklabels()] == ["0%", "20%", "40%", "60%", "80%", "100%"]
+    numbers = ctx.numbers["plot21"]
+    assert [numbers[f"{k}_at_step"] for k in ("places_begin_to_change", "places_at_full_range", "easy_start_ends")] == [
+        step for step, _ in marks]
+    for name, drawn in (("steps", plan.step), ("places_percent", plan.places), ("random_look_percent", plan.look)):
+        np.testing.assert_array_equal(numbers["course"][name], drawn[::20])
+    style.plt.close(fig)
+
+
+def test_runs_with_different_easy_starts_share_no_plan():
+    new = easy_start_plan.planned(80, 5_000_000)
+    curves = [SimpleNamespace(run=SimpleNamespace(random=True, cfg=cfg)) for cfg in (new, {**new, "first_places": 0.2})]
+    ctx = SimpleNamespace(roles=SimpleNamespace(mean=False), exp1=lambda plot: curves)
+    with pytest.raises(NotDrawable, match="different easy starts"):
+        easy_start_plan.plot21(ctx)
+
+
+@pytest.mark.parametrize("steps, run", [(100_000, None), (300_000, None), (1_400_000, None), (5_000_000, None),
+                                        (5_000_000, 2_000_000), (5_000_000, 400_000)])
+def test_the_names_in_the_plan_do_not_touch(steps, run, tmp_path, monkeypatch):
+    """Plot 21 for many percentages: no text on another one, on a line or over the edge of the page. `run`: the length of a
+    run that was made shorter after its start and keeps its plan."""
+    pages = []
+    monkeypatch.setattr(style.Page, "save", lambda page, name: pages.append(page))
+    for percent in (1, 5, 10, 20, 30, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100):
+        cfg = {**easy_start_plan.planned(percent, steps), "num_train_frames": run or steps}
+        easy_start_plan.draw_plan(make_plots.Context(tmp_path), cfg, "Random scenes.")
+        fig = pages.pop().fig
+        ax = fig.axes[-1]
+        fig.draw_without_rendering()                                # it gives the names at the axes their places
+        draw = fig.canvas.get_renderer()
+        boxes = [(t.get_text(), t.get_window_extent(draw)) for t in (*fig.texts, *ax.texts, *ax.get_xticklabels(),
+                                                                     *ax.get_yticklabels(), ax.xaxis.label, ax.yaxis.label)]
+        for i, (text, a) in enumerate(boxes):
+            assert a.x0 >= 0 and a.y0 >= 0 and a.x1 <= fig.bbox.x1 and a.y1 <= fig.bbox.y1, (percent, text)
+            assert not [other for other, b in boxes[:i] if a.overlaps(b)], (percent, text)
+        for line in ax.lines[:2]:                                   # the places and the look, also between their points
+            x, y = ax.transData.transform(line.get_xydata() if line is ax.lines[0] else np.column_stack([
+                np.repeat(line.get_xdata(), 2)[1:], np.repeat(line.get_ydata(), 2)[:-1]])).T
+            way = np.r_[0, np.cumsum(np.hypot(np.diff(x), np.diff(y)))]
+            at = np.linspace(0, way[-1], 4000)
+            x, y = np.interp(at, way, x), np.interp(at, way, y)
+            for t in ax.texts:
+                b = t.get_window_extent(draw)
+                assert not ((x > b.x0) & (x < b.x1) & (y > b.y0) & (y < b.y1)).any(), (percent, t.get_text())
+        style.plt.close(fig)
+
+
+def test_the_plan_needs_no_run(tmp_path, capsys):
+    out = ["--out", str(tmp_path), "--runs", str(tmp_path / "no runs")]
+    assert make_plots.main(["--full-random-percent", "60", "--frames", "3000000", *out]) == 0
+    folder = tmp_path / "easy_start" / "60_percent_of_3000000_steps"
+    assert (folder / "plot21_easy_start.png").is_file() and (folder / "thesis" / "plot21_easy_start.pdf").is_file()
+    numbers = json.loads((folder / "numbers.json").read_text(encoding="utf-8"))
+    assert numbers["note"] == "calculated from the settings, no run"
+    assert numbers["plot21"]["easy_start_ends_at_step"] == 1_800_000
+    assert "a run of 3,000,000 steps with --full-random-percent 60." in notes_of(folder).replace("\n", " ")
+    assert make_plots.parse_args(["--full-random-percent", "80"]).frames == 5_000_000
+    for typed in (["--full-random-percent", "0"], ["--full-random-percent", "101"], ["--frames", "3000000"],
+                  ["--full-random-percent", "80", "--frames", "99999"], ["--full-random-percent", "80", "--frames", "0"]):
+        with pytest.raises(SystemExit):
+            make_plots.main([*typed, *out])
+    assert "nothing to draw" in capsys.readouterr().err
 
 
 def test_an_interrupted_call_leaves_a_list_of_its_files(tmp_path):
@@ -834,6 +963,7 @@ def test_every_setting_that_is_compared_exists_in_the_trainer(random_runs, fixed
     """The lists in roles.py and the example runs follow the trainer's configuration."""
     pytest.importorskip("torch")
     pytest.importorskip("dm_env")
+    from student_rl.easy_start import growth
     from student_rl.train_fruitgym import Config
 
     for folder, random in ((random_runs, True), (fixed_runs, False)):
@@ -844,6 +974,6 @@ def test_every_setting_that_is_compared_exists_in_the_trainer(random_runs, fixed
         assert set(roles.ROLE_KEYS + roles.FREE_KEYS + roles.INPUT_KEYS + roles.LOG_KEYS) <= known
         cfg = json.loads((sorted(folder.iterdir())[0] / "config.json").read_text(encoding="utf-8"))
         assert set(cfg) <= known  # a new option of the trainer does not matter here, a renamed one does
-        if random:  # the example's easy start is the trainer's
-            start = ("first_places", "places_episodes", "first_looks", "more_looks")
-            assert [cfg[k] for k in start] == [getattr(config, k) for k in start]
+        if random:  # the example's easy start is the trainer's, for 75 percent of 2,000,000 steps
+            start = ("still_episodes", "places_episodes", "first_looks", "more_looks")
+            assert cfg["first_places"] == config.first_places and tuple(cfg[k] for k in start) == growth(75, 1000)

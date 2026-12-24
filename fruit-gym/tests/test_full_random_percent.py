@@ -18,9 +18,9 @@ from student_rl import easy_start, scene_log
 
 def settings(percent, frames, limit=2000):
     """What config.json of a new run says about its easy start."""
-    places, looks, more = easy_start.growth(percent, frames / limit)
-    return dict(randomize_domain=True, easy_start_episode=0, episode_limit=limit, first_places=0.2,
-                places_episodes=places, first_looks=looks, more_looks=more)
+    still, places, looks, more = easy_start.growth(percent, frames / limit)
+    return dict(randomize_domain=True, easy_start_episode=0, episode_limit=limit, first_places=0.0,
+                still_episodes=still, places_episodes=places, first_looks=looks, more_looks=more)
 
 
 # ---------------------------------------------------------------------------
@@ -50,18 +50,32 @@ def test_the_steps_of_a_percentage(percent, frames, places, look):
 def test_the_look_is_complete_exactly_there_and_the_places_at_ten_nineteenths(percent):
     for frames in range(60_000, 12_000_001, 60_000):
         blocks = math.ceil(Fraction(percent) * frames / (100 * 2000 * easy_start.BLOCK))  # exact
-        places, first, more = easy_start.growth(float(percent), frames / 2000)
+        still, places, first, more = easy_start.growth(float(percent), frames / 2000)
         looks = [easy_start.random_looks(b, first, more) for b in range(blocks + 2)]
         assert looks[0] == 1 and looks == sorted(looks)
         assert looks[blocks - 1] < 20 == looks[blocks] == looks[blocks + 1], (percent, frames)
-        assert easy_start.fully_random_from(0.2, places, first, more) == blocks * 20, (percent, frames)
+        assert easy_start.fully_random_from(0.0, places, first, more) == blocks * 20, (percent, frames)
         assert abs(places - blocks * 20 * 10 / 19) <= 0.5
+        assert abs(still - blocks * 20 / 8) <= 0.5 and 0 < still < places
+
+
+def test_the_plan_of_the_experiments():
+    """5,000,000 steps, 80 percent: the plants stay at their places for 500,000 steps, then the places grow in a straight
+    line and are complete at step 2,106,000, as they were with the start at 20 percent."""
+    still, places, first, more = easy_start.growth(80, 2500)
+    assert (still, places, first, more) == (250, 1053, 1, 0.19)
+    share = [easy_start.places_share(n, 0.0, places, still) for n in range(2500)]
+    assert set(share[:251]) == {0.0} and 0 < share[251] and share[1052] < 1 and set(share[1053:]) == {1.0}
+    steps = np.diff(share[250:1054])
+    assert np.allclose(steps, 1 / 803)  # a straight line
+    assert [round(100 * share[n]) for n in (0, 500, 750)] == [0, 31, 62]
+    assert all(new <= easy_start.places_share(n, 0.2, places) for n, new in enumerate(share))  # never harder than before
 
 
 def test_0_percent_is_fully_random_from_the_first_episode():
-    places, first, more = easy_start.growth(0, 1000)
-    episodes = [easy_start.scene_options(n, seed=17, first_places=0.2, places_episodes=places, first_looks=first,
-                                         more_looks=more, backgrounds=(5, 0)) for n in range(100)]
+    still, places, first, more = easy_start.growth(0, 1000)
+    episodes = [easy_start.scene_options(n, seed=17, first_places=0.0, still_episodes=still, places_episodes=places,
+                                         first_looks=first, more_looks=more, backgrounds=(5, 0)) for n in range(100)]
     assert all(e["places"] == 1.0 and e["random_look"] for e in episodes)
     shown = [e["background"] for e in episodes]
     assert all(sorted(shown[i:i + 5]) == list(range(5)) for i in range(0, 100, 5))
@@ -85,7 +99,7 @@ def test_the_steps_count_from_where_the_random_scenes_began():
 # the trainer
 # ---------------------------------------------------------------------------
 
-GROWTH = ("easy_start_episode", "places_episodes", "first_looks", "more_looks")
+GROWTH = ("easy_start_episode", "still_episodes", "places_episodes", "first_looks", "more_looks")
 
 
 class Stop(Exception):
@@ -136,21 +150,24 @@ def save(trainer, folder, cfg, step, episode=None):
 
 
 @pytest.mark.parametrize("argv, growth, text", [
-    (["--frames", 2_000_000], (0, 421, 1, 0.475), "842,000|1,600,000"),
-    (["--frames", 2_000_000, "--full-random-percent", 80], (0, 421, 1, 0.475), "842,000|1,600,000"),
-    (["--frames", 2_000_000, "--full-random-percent", 75], (0, 400, 1, 0.5), "800,000|1,520,000"),
-    (["--full-random-percent", 50, "--frames", 2_000_000], (0, 263, 1, 0.76), "526,000|1,000,000"),
-    (["--frames", 1_000_000], (0, 211, 1, 0.95), "422,000|800,000"),
-    ([], (0, 295, 1, 0.678571429), "590,000|1,120,000"),  # the default length, 1,400,000 steps
+    (["--frames", 5_000_000], (0, 250, 1053, 1, 0.19), "500,000|2,106,000|4,000,000"),
+    (["--frames", 2_000_000], (0, 100, 421, 1, 0.475), "200,000|842,000|1,600,000"),
+    (["--frames", 2_000_000, "--full-random-percent", 80], (0, 100, 421, 1, 0.475), "200,000|842,000|1,600,000"),
+    (["--frames", 2_000_000, "--full-random-percent", 75], (0, 95, 400, 1, 0.5), "190,000|800,000|1,520,000"),
+    (["--full-random-percent", 50, "--frames", 2_000_000], (0, 62, 263, 1, 0.76), "124,000|526,000|1,000,000"),
+    (["--frames", 1_000_000], (0, 50, 211, 1, 0.95), "100,000|422,000|800,000"),
+    ([], (0, 70, 295, 1, 0.678571429), "140,000|590,000|1,120,000"),  # the default length, 1,400,000 steps
 ])
 def test_a_new_run_gets_its_growth_from_its_own_length(trainer, capsys, argv, growth, text):
     cfg = start(trainer, "--randomize-domain", *argv)
     assert growth_of(cfg) == growth
     saved = json.loads(next(trainer.RUNS_DIR.glob("*/config.json")).read_text())
     assert tuple(saved[name] for name in GROWTH) == growth and trainer.Config.from_dict(saved) == cfg
-    places, look = text.split("|")
+    assert saved["first_places"] == 0
+    still, places, look = text.split("|")
     out = capsys.readouterr().out
-    assert f"the places of the plants have their full range from about step {places}; " in out
+    assert (f"easy start: the plants' places change from about step {still} on, have their full range from about step "
+            f"{places}; ") in out
     assert f"are random in every episode from about step {look}\n" in out and "easy start on" in out
 
 
@@ -162,7 +179,7 @@ def test_100_percent_says_that_the_scenes_get_harder_until_the_end(trainer, caps
 @pytest.mark.parametrize("argv, fully_random", [([], False), (["--randomize-domain", "--scene", "original"], True)])
 def test_runs_without_an_easy_start_get_no_growth(trainer, capsys, argv, fully_random):
     cfg = start(trainer, "--frames", 1_000_000, *argv)
-    assert growth_of(cfg) == (-1, 400, 1, 0.5)  # untouched
+    assert growth_of(cfg) == (-1, 0, 400, 1, 0.5)  # untouched
     out = capsys.readouterr().out
     assert "easy start:" not in out and ("every training scene is fully random" in out) == fully_random
 
@@ -202,9 +219,10 @@ def test_only_random_scenes_with_an_easy_start_take_the_option(trainer, argv, me
 
 @pytest.mark.parametrize("own, text", [
     ({}, "800,000; |1,520,000\n"),                                                                   # 75 percent
-    ({"places_episodes": 263, "more_looks": 0.76}, "526,000; |1,000,000\n"),                       # 50 percent
+    ({"still_episodes": 62, "places_episodes": 263, "more_looks": 0.76}, "124,000 on|526,000; |1,000,000\n"),  # 50 percent
     ({"places_episodes": 0, "first_looks": 20, "more_looks": 0.0}, "easy start off|fully random\n"),  # 0 percent
-    ({"scene": "x02_bush", "places_episodes": 200, "more_looks": 1}, "400,000; |760,000\n"),       # the run of 06:33
+    ({"scene": "x02_bush", "first_places": 0.2, "places_episodes": 200, "more_looks": 1},          # the run of 06:33
+     "from about step 0 on|400,000; |760,000\n"),
 ])
 def test_a_resumed_or_extended_run_keeps_its_growth(trainer, tmp_path, capsys, own, text):
     cfg = trainer.Config(num_train_frames=2_000_000)
@@ -238,15 +256,16 @@ def test_a_run_that_changes_to_random_scenes_after_episodes_that_ended_early(tra
     """800 episodes in 1,000,000 steps: the messages must not take them for 1,600,000 steps."""
     run = save(trainer, tmp_path / "run", trainer.Config(num_train_frames=1_400_000), 1_000_000, episode=800)
     cfg = start(trainer, "--resume", run, "--randomize-domain", "--frames", 3_000_000)
-    assert growth_of(cfg) == (800, 421, 1, 0.475)
-    text = "full range from about step 1,842,000; ", "in every episode from about step 2,600,000\n"
+    assert growth_of(cfg) == (800, 100, 421, 1, 0.475)
+    text = ("change from about step 1,200,000 on, ", "full range from about step 1,842,000; ",
+            "in every episode from about step 2,600,000\n")
     out = capsys.readouterr().out
     assert all(part in out for part in text)
     # stopped and resumed: scenes.csv knows where the random scenes began
     (tmp_path / "later").mkdir()
     later = save(trainer, tmp_path / "later" / "run", cfg, 1_100_000, episode=850)
     scenes = scene_log.SceneLog(later)
-    scenes.write([{"frame": 1_002_000, "split": "train", "episode": 801, "steps": 2000, "places": 0.2, "random_look": 0,
+    scenes.write([{"frame": 1_002_000, "split": "train", "episode": 801, "steps": 2000, "places": 0.0, "random_look": 0,
                    "ripe": 4, "ripe_picked": 0}])
     scenes.close()
     start(trainer, "--resume", later)
@@ -271,9 +290,9 @@ def test_a_finished_run_needs_more_steps_first(trainer, tmp_path):
 
 def test_a_smoke_run_works(trainer):
     cfg = start(trainer, "--smoke", "--randomize-domain")
-    assert growth_of(cfg) == (0, 11, 1, 19.0) and easy_start.complete_from(cfg.to_dict()) == (1100, 2000)
+    assert growth_of(cfg) == (0, 2, 11, 1, 19.0) and easy_start.complete_from(cfg.to_dict()) == (1100, 2000)
     longer = start(trainer, "--smoke", "--randomize-domain", "--frames", 12_000, "--tag", "longer")
-    assert growth_of(longer) == (0, 53, 1, 3.8)  # episodes of 100 steps
+    assert growth_of(longer) == (0, 12, 53, 1, 3.8)  # episodes of 100 steps
 
 
 # ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 Two things grow over the first episodes; everything else of the random scenes is there from the start:
 
   places  how far the plants may hang from their places in the stage-1 scene, as a share of the full
-          range: first_places at episode 1, in a straight line to 1.0.
+          range: first_places (0) for the first still_episodes episodes, then in a straight line to 1.0.
   look    how many episodes have a random background, light, table and plant colours.  Every block of
           20 episodes has an exact number of them, at random positions: 1 in the first block, then
           more and more, at last all 20.
@@ -12,10 +12,10 @@ Two things grow over the first episodes; everything else of the random scenes is
           light and the table of the stage-1 scene and one background.
 
 How long this takes is a percentage of the run (growth(); --full-random-percent, default 80): the look is
-complete there, the places always at 10/19 of that time.  With 2,000,000 steps in episodes of 2,000: the
-full range of places from episode 422 on (step 842,000), a random look in every episode from episode 801 on
-(step 1,600,000).  The trainer calculates this once, when the random scenes begin, and saves the result with
-the run, so a resumed or an extended run keeps its growth.
+complete there, the places begin to grow after 1/8 of that time and are complete at 10/19 of it.  With
+5,000,000 steps in episodes of 2,000: the places grow after episode 250 (step 500,000) and are complete from
+episode 1054 on (step 2,106,000), the look from episode 2001 on (step 4,000,000).  The trainer calculates this
+once, when the random scenes begin, and saves it with the run: a resumed or an extended run keeps its growth.
 
 Everything follows from the run's seed and the episode number alone, so a resumed run goes on with
 this schedule exactly where it stopped.  Evaluations never use it: they are fully random from the
@@ -30,17 +30,17 @@ import numpy as np
 
 BLOCK = 20  # episodes; one of them is 5%
 FULL_RANDOM_PERCENT = 80.0  # of a new run, without --full-random-percent
-PLACES_PART = 10 / 19  # the places are complete after this part of the time the look takes (chosen, not measured)
+STILL_PART, PLACES_PART = 1 / 8, 10 / 19  # of the time the look takes: the places begin to grow, are complete (chosen)
 
 
-def growth(percent: float, episodes: float, first_looks: int = 1) -> tuple[int, int, float]:
-    """(places_episodes, first_looks, more_looks) for `episodes` training episodes that are fully random from
-    `percent` of them on, rounded up to whole blocks of 20.  0: fully random from the first episode on."""
+def growth(percent: float, episodes: float, first_looks: int = 1) -> tuple[int, int, int, float]:
+    """(still_episodes, places_episodes, first_looks, more_looks) for `episodes` training episodes that are fully
+    random from `percent` of them on, rounded up to whole blocks of 20.  0: fully random from the first episode on."""
     if percent <= 0:
-        return 0, BLOCK, 0.0
+        return 0, 0, BLOCK, 0.0
     blocks = max(1, math.ceil(round(percent * episodes / (100 * BLOCK), 9)))
     more = math.ceil((BLOCK - first_looks) / blocks * 1e9) / 1e9  # rounded up, because random_looks rounds down
-    return round(blocks * BLOCK * PLACES_PART), first_looks, more
+    return round(blocks * BLOCK * STILL_PART), round(blocks * BLOCK * PLACES_PART), first_looks, more
 
 
 def backgrounds_of(env) -> tuple[int, int]:
@@ -50,11 +50,11 @@ def backgrounds_of(env) -> tuple[int, int]:
     return len(look.backgrounds), [path.name for path in look.backgrounds].index(look.normal["background"])
 
 
-def places_share(episode: int, first: float, episodes: int) -> float:
+def places_share(episode: int, first: float, episodes: int, still: int = 0) -> float:
     """Share of the full range of places in training episode `episode` (counted from 0)."""
     if episodes <= 0:
         return 1.0
-    return float(min(1.0, first + (1.0 - first) * episode / episodes))
+    return float(min(1.0, first + (1.0 - first) * max(0, episode - still) / (episodes - still)))
 
 
 def random_looks(block: int, first: int, more: float) -> int:
@@ -102,11 +102,11 @@ def background(seed: int, number: int, backgrounds: int, normal: int) -> int:
 
 
 def scene_options(episode: int, *, seed: int, first_places: float, places_episodes: int, first_looks: int,
-                  more_looks: float, backgrounds: tuple[int, int]) -> dict:
+                  more_looks: float, backgrounds: tuple[int, int], still_episodes: int = 0) -> dict:
     """env.reset options of training episode `episode` (counted from 0). backgrounds: see backgrounds_of."""
     block, position = divmod(int(episode), BLOCK)
     chosen = _positions(seed, block, first_looks, more_looks)
-    options = {"places": places_share(episode, first_places, places_episodes),
+    options = {"places": places_share(episode, first_places, places_episodes, still_episodes),
                "random_look": bool(position in chosen)}
     if options["random_look"]:
         number = (sum(random_looks(b, first_looks, more_looks) for b in range(block))
